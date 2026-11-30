@@ -1,6 +1,6 @@
 # `workmain/utils/cost_display.py` to `workmain/cli/` — Spec
 
-**Status:** Draft
+**Status:** Approved
 
 **Author:** Spanner
 
