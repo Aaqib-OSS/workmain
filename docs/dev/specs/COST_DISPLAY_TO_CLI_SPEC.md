@@ -30,6 +30,7 @@
 | 20261130 | Ray | The criterion #208, #211 and #212 gain also moves the tests of `answer_tokens`. Its only tests, `tests/test_cost_display.py:63` and `:66`, reach it through the module, so deleting the module's import would delete or break them. | Accepted. § Issue edits at close-out. |
 | 20261130 | Ray | Study Q3: #300 stays parked. | Out of scope (§1). |
 | 20261130 | Ray | `NO_COUNT` in the module repeats `workmain/cli/output.py` `NO_VALUE` (study F9). It is noted in #208 as an existing defect that conversion fixes when it touches the cost views. | § Issue edits at close-out. |
+| 20261130 | Caliper (post-implementation) | No findings. | n/a |
 
 ---
 
