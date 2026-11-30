@@ -23,6 +23,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from workmain.ai import ProviderType, ReportFormat, get_report_generator
+from workmain.cli.cost_display import detail_view, format_call_tokens, totals_fields
 from workmain.cli.output import (
     Renderer,
     ReportView,
@@ -41,7 +42,6 @@ from workmain.utils.ai_arguments import (
     require_provider,
     require_report_type,
 )
-from workmain.utils.cost_display import detail_view, format_call_tokens, totals_fields
 from workmain.utils.date_utils import resolve_date_window
 from workmain.utils.editor import edit_in_editor
 

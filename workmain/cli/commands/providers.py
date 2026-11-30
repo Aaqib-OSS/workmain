@@ -30,6 +30,12 @@ from workmain.ai.base_provider import (
     require_complete,
 )
 from workmain.ai.provider_manager import get_provider_manager, report_type_names
+from workmain.cli.cost_display import (
+    BY_PROVIDER,
+    BY_TYPE,
+    format_call_tokens,
+    totals_fields,
+)
 from workmain.cli.output import (
     Renderer,
     ReportView,
@@ -44,12 +50,6 @@ from workmain.utils.ai_arguments import (
     require_eligible_provider,
     require_provider,
     require_report_type,
-)
-from workmain.utils.cost_display import (
-    BY_PROVIDER,
-    BY_TYPE,
-    format_call_tokens,
-    totals_fields,
 )
 from workmain.utils.date_utils import resolve_date_window
 

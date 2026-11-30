@@ -16,6 +16,7 @@ from rich import box
 from rich.console import Console
 from rich.table import Table
 
+from workmain.cli.cost_display import BY_PROVIDER, detail_view, totals_fields
 from workmain.cli.output import (
     Renderer,
     ReportView,
@@ -35,7 +36,6 @@ from workmain.services import (
 )
 from workmain.services.unit_of_work import UnitOfWork
 from workmain.utils.ai_arguments import require_provider
-from workmain.utils.cost_display import BY_PROVIDER, detail_view, totals_fields
 from workmain.utils.date_utils import resolve_date_window
 from workmain.utils.tag_utils import get_tag_system, parse_tags
 

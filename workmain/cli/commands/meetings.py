@@ -14,6 +14,13 @@ from rich.markup import escape
 from rich.table import Table
 
 from workmain.ai.note_condenser import get_note_condenser
+from workmain.cli.cost_display import (
+    BY_PROVIDER,
+    detail_view,
+    format_token_line,
+    sum_rows,
+    totals_fields,
+)
 from workmain.cli.output import (
     Renderer,
     ReportView,
@@ -29,13 +36,6 @@ from workmain.database.repositories.client_repository import ClientRepository
 from workmain.database.repositories.meetings_repo import MeetingsRepository
 from workmain.services import ai_cost_service
 from workmain.utils.ai_arguments import failure_exit_code, require_provider
-from workmain.utils.cost_display import (
-    BY_PROVIDER,
-    detail_view,
-    format_token_line,
-    sum_rows,
-    totals_fields,
-)
 from workmain.utils.date_utils import resolve_date_window
 
 console = Console()
