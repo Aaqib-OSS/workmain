@@ -39,6 +39,7 @@ The three entry points (CLI, daemon, Slack Socket Mode) are the three surfaces, 
 - `workmain/cli/interface.py` — the root `workmain` group.
 - `workmain/cli/output.py` — every terminal rendering: views, `Renderer`, and the group-level error wiring.
 - `workmain/cli/params.py` — Click parameter types shared by the command groups.
+- `workmain/cli/cost_display.py` — views and formatters for AI cost figures, shared by the cost commands.
 - `workmain/cli/commands/<group>.py` — one Click group each. Parse arguments, call the application layer, render.
 - `workmain/daemon/daemon.py` — the daemon process and its lifecycle.
 - `workmain/daemon/scheduler.py` — the trigger times, and which job runs when.
@@ -100,7 +101,6 @@ The three entry points (CLI, daemon, Slack Socket Mode) are the three surfaces, 
 - `workmain/utils/self_invoke.py` — running `workmain` as a subprocess.
 - `workmain/utils/editor.py` — the `$EDITOR` round trip.
 - `workmain/utils/meeting_templates.py` — recurring meeting templates.
-- `workmain/utils/cost_display.py` — CLI views for AI cost figures. Moving to `workmain/cli/` (section 3).
 - `workmain/utils/ai_arguments.py` — checking a provider or report-type argument against the AI configuration. Moving to `workmain/cli/` (section 3).
 - `workmain/config_manager/` — loading configuration files, and template aliases.
 - `workmain/__version__.py` — the application's version.
@@ -133,7 +133,7 @@ Code that breaks a rule above, where the fix is tracked. A known deficiency is n
 
 **Configuration files — #147, and #211 for `config/ai_settings.json` writes.** Configuration files are located three ways, and most readers build their own path rather than going through `workmain/config_manager/`. `workmain/cli/commands/providers.py` reads and writes `config/ai_settings.json` itself. `config/` mixes settings shipped with the repository and files the application rewrites at runtime.
 
-**Code in `workmain/utils/` that a layer owns — #260, #211 and #159.** Covers `workmain/utils/cost_display.py`, `workmain/utils/ai_arguments.py` and `workmain/utils/ics_parser.py`. `workmain/utils/cost_display.py` builds CLI views and belongs in `workmain/cli/`. `workmain/utils/ai_arguments.py` checks command arguments, prints and exits, and belongs in `workmain/cli/`. `workmain/utils/ics_parser.py`'s `import_events_to_db` and its meeting queries decide and write an import, and belong in `workmain/services/calendar_service.py` and `MeetingsRepository`; ICS parsing stays in `workmain/utils/`.
+**Code in `workmain/utils/` that a layer owns — #211 and #159.** Covers `workmain/utils/ai_arguments.py` and `workmain/utils/ics_parser.py`. `workmain/utils/ai_arguments.py` checks command arguments, prints and exits, and belongs in `workmain/cli/`. `workmain/utils/ics_parser.py`'s `import_events_to_db` and its meeting queries decide and write an import, and belong in `workmain/services/calendar_service.py` and `MeetingsRepository`; ICS parsing stays in `workmain/utils/`.
 
 **Capabilities fetching their own data — #212, and #208 for `workmain/ai/note_condenser.py`.** Covers `workmain/ai/prompt_builder.py`, `workmain/ai/report_generator.py`, `workmain/ai/note_condenser.py` and `workmain/templates_engine/field_manager.py`. The prompt builder, the report generator and the field manager query the database themselves. The note condenser and the field manager are handed database models rather than plain values.
 
