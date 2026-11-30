@@ -1,6 +1,6 @@
 # `workmain/utils/cost_display.py` to `workmain/cli/` — Implementation Results
 
-**Status:** Active
+**Status:** Shipped
 
 **Author:** Spanner
 
@@ -53,7 +53,9 @@ None.
 
 - **Test suite:** 1880 passed, 0 failed, 0 skipped, with 1 xfailed and 3 xpassed (baseline: the spec's §6, the same counts).
 - **Defect shown before the fix:** no test shows this defect; it is a placement the architecture check reports. At the base, the check filed `workmain/utils/cost_display.py:9` and `:10` as upward imports from Shared under the #260 entry; at `HEAD` neither exists, and the module's one finding is AC2.2's.
-- **Live verification:** none; the change moves no behaviour (AC1.2).
+- **Close-out run:** pull request #316's checks passed at `a08e11e`: Application suite, Style check on changed lines, Commit messages, Session rules, CodeQL. Close-out preflight P1–P11 passed, with `pytest`: 1880 passed, 0 failed, 0 skipped (1 xfailed, 3 xpassed), and `python3 automation/closeout_acs.py --branch chore/issue-260-cost-display-to-cli` exit 0.
+- **Live verification:** n/a. No application behaviour changed (AC1.2).
+- **Daemon restart:** n/a. `chore/*` carries no restart (`docs/standards/2-git.md` §2.6).
 
 **DR5 proof.** Run from the repository root as `python3 -I <scratchpad>/ast_proof_260.py 4d0a22758ea205fd1795260fce3a2ad4a97a9638`, where the argument is `git merge-base HEAD origin/main`. The script, kept in the session scratchpad:
 

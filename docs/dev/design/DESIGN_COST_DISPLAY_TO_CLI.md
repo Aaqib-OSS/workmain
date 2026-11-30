@@ -1,6 +1,6 @@
 # `workmain/utils/cost_display.py` to `workmain/cli/` — Design Study
 
-**Status:** Active
+**Status:** Shipped
 
 **Kind:** Design study
 
@@ -87,5 +87,5 @@ Defeated, and not offered: moving the views into one command group, because four
 
 ## 6. Disposition
 
-- Promoted to:
-- Superseded by:
+- Promoted to: `../specs/COST_DISPLAY_TO_CLI_SPEC.md`, and the `docs/ARCHITECTURE.md` section 2 and 3 edits it made
+- Superseded by: n/a
