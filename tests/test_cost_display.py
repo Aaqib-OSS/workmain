@@ -17,6 +17,7 @@ from click.testing import CliRunner
 from rich.table import Table
 
 from workmain.ai.base_provider import ProviderType
+from workmain.cli import cost_display
 from workmain.cli.commands import meetings as meetings_module
 from workmain.cli.commands import notes as notes_module
 from workmain.cli.commands import providers as providers_module
@@ -29,7 +30,6 @@ from workmain.cli.output import Renderer, ReportView, WorkmAInGroup
 from workmain.database.models import Meeting
 from workmain.database.repositories.notes_repo import NotesRepository
 from workmain.services import ai_cost_service
-from workmain.utils import cost_display
 
 
 def _invoke(command, args):
