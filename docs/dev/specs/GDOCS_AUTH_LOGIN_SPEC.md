@@ -51,6 +51,7 @@
 | 20261201 | Ray | Spec approved. | Accepted |
 | 20261201 | Anvil | Departure at step 2, before its commit: AC2.9 listed the lines its `git grep` returns. The docstrings step 1 and step 2 require, `auth.py`'s module and `get_credentials` docstrings and `_require_auth`'s, also contain the word, so the output could not match the list. The property held: `gdocs.py`'s call in `gdocs_auth` is the only call. Anvil's options: (a) a Decision Log row with no text change; (b) amend AC2.9; (c) reword the docstrings to avoid the word. | Option (b), Spanner: the defect is in the spec, and is fixed there. (a) is **Not taken**: it leaves a criterion whose check cannot produce the answer it states (§1.2). (c) is **Not taken**: it turns the check green the cheapest way and contradicts step 2's own wording. AC2.9 now classifies the hits instead of listing them, because docstring wording is below the contract. `**Status:**` back to `Draft` for Ray's re-approval (§1.1). |
 | 20261201 | Ray | Spec re-approved, with AC2.9 amended. | Accepted |
+| 20261201 | Caliper (post-implementation) | No findings. | n/a |
 
 ---
 
