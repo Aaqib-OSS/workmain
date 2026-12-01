@@ -14,7 +14,7 @@
 
 ## 1. Summary
 
-The code is complete. `get_credentials` no longer starts a login. It loads the token, refreshes an expired one, and otherwise raises `GDriveAuthError` naming `workmain gdocs auth`. The new `login()` runs the library's loopback flow, `run_local_server(open_browser=False, port=0, timeout_seconds=LOGIN_TIMEOUT_SECONDS)`, and `gdocs auth` is its only caller. Both token writes go through one helper that creates the file at mode 600, or narrows an existing one to 600, before any content goes in. Every criterion that runs in the suite is met. AC1.1, Ray's live sign-in on WSL, and AC3.1, his reading of the help text and message, await Ray.
+The code is complete. `get_credentials` no longer starts a login. It loads the token, refreshes an expired one, and otherwise raises `GDriveAuthError` naming `workmain gdocs auth`. The new `login()` runs the library's loopback flow, `run_local_server(open_browser=False, port=0, timeout_seconds=LOGIN_TIMEOUT_SECONDS)`, and `gdocs auth` is its only caller. Both token writes go through one helper that creates the file at mode 600, or narrows an existing one to 600, before any content goes in. Every criterion that runs in the suite is met.
 
 ## 2. What shipped, by step
 
@@ -28,7 +28,7 @@ The code is complete. `get_credentials` no longer starts a login. It loads the t
 
 | AC | Status | Evidence |
 | --- | --- | --- |
-| AC1.1 | **Not met** | `Awaiting Ray`: `workmain gdocs auth --reauth` on the working branch, opening the printed URL in the Windows browser, then `workmain gdocs upload notes --dry-run`; each exits 0. |
+| AC1.1 | Met | Ray, 20261201: Ran `workmain gdocs auth --reauth` on the working branch, opened the printed URL in the Windows browser, then ran `workmain gdocs upload notes --dry-run`; each exited 0. |
 | AC2.1 | Met | `tests/test_gdrive.py::TestGDriveAuth::test_login_runs_the_loopback_flow_and_creates_the_token_at_600` passed. Autospecced `InstalledAppFlow`; asserts `open_browser=False`, `port=0`, `timeout_seconds=LOGIN_TIMEOUT_SECONDS`, the token JSON, mode 600, one `os.open` of `TOKEN_PATH` with `O_CREAT` and `0o600` under umask `0o022`, `fchmod(fd, 0o600)` at size 0, and no `os.chmod` or `Path.chmod`. `auth.py` `_write_token`, `login` |
 | AC2.2 | Met | `tests/test_gdrive.py::TestGDriveAuth::test_login_with_no_sign_in_times_out_with_gdrive_auth_error_and_no_token` passed: the real `InstalledAppFlow`, `LOGIN_TIMEOUT_SECONDS = 0.2`, `GDriveAuthError`, no `TOKEN_PATH` |
 | AC2.3 | Met | `tests/test_gdrive.py::TestGDriveAuth::test_login_refused_by_google_raises_gdrive_auth_error_and_keeps_the_token` passed: `AccessDeniedError` becomes `GDriveAuthError`, and the seeded token's bytes are unchanged |
@@ -38,7 +38,7 @@ The code is complete. `get_credentials` no longer starts a login. It loads the t
 | AC2.7 | Met | `tests/test_gdrive.py::TestGDocsAuthCommand::test_upload_without_a_token_exits_1_at_the_auth_check_and_never_logs_in[notes]`, `[report]`, `[clockify]` and `[all]` passed: exit 1, `isinstance(result.exception, SystemExit)`, and no `InstalledAppFlow` call |
 | AC2.8 | Met | All four paths passed in `tests/test_gdrive.py::TestGDocsAuthCommand`. Early return: `test_auth_with_a_valid_token_returns_early_without_logging_in`. `--reauth` with a valid token, and no valid token: `test_auth_logs_in_then_builds_the_service[reauth_with_a_valid_token]` and `[no_valid_token]` (`login` once, then `get_service`). Failed login: `test_auth_reauth_with_a_failed_login_exits_1_without_building_the_service` (exit 1, `SystemExit`, no `get_service`, no `GDriveClient`) |
 | AC2.9 | Met | `git grep -n -w 'login' -- workmain` at `b4df739` returns 12 hits, only one of them a call; each is classified in § 5 AC2.9 hits |
-| AC3.1 | **Not met** | `Awaiting Ray`: `workmain gdocs auth --help` and the pre-login message in his AC1.1 run, read against DR3 and DR7 |
+| AC3.1 | Met | Ray, 20261201: `workmain gdocs auth --help` and the pre-login message in the AC1.1 run, read against DR3 and DR7 |
 | AC4.1 | Met | Bare `pytest` at `b4df739`: 1895 passed, 0 failed, 0 skipped (plus 1 xfailed, 3 xpassed) |
 
 ## 4. Deviations and decisions
@@ -73,7 +73,7 @@ The code is complete. `get_credentials` no longer starts a login. It loads the t
   - The 4 AC2.8 tests against `gdocs.py` at `2e47af7` failed: `gdocs` had no `login`. After step 2, all 4 passed.
   - The 4 AC2.7 tests against `auth.py` and `gdocs.py` at `448599d` failed on `isinstance(result.exception, SystemExit)`. Each upload exited 1 by crashing with that `TypeError` while starting a login. They pass from step 1 on.
 - **Architecture and style:** `python3 automation/architecture_check.py`: 0 new findings at each step. `python3 automation/style_check.py`: PASS at each step.
-- **Live verification:** none yet. AC1.1 is Ray's run.
+- **Live verification:** Ray's AC1.1 run on the working branch, 20261201 (§ 3 AC1.1).
 
 **AC2.9 hits**, from `git grep -n -w 'login' -- workmain` at `b4df739`:
 
