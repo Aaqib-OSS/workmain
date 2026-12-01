@@ -1,6 +1,13 @@
 """
-OAuth2 credential management for Google Drive integration.
-WSL-safe: uses run_console() (copy-paste URL + code) — no browser spawn.
+OAuth2 credential management for the Google Drive integration.
+
+Loading and logging in are separate. get_credentials() loads the saved token
+and refreshes it when it has expired; it never starts a login, and raises
+GDriveAuthError when one is needed. login(), called only by
+`workmain gdocs auth`, runs the library's loopback flow: it prints a URL to open
+in a browser on this computer, opens no browser itself, and waits up to
+LOGIN_TIMEOUT_SECONDS for Google's redirect to a port on localhost. Both write
+the token to a file created at mode 600.
 
 Token file:       ~/.workmain/integrations/gdrive/token.json  (chmod 600)
 Credentials file: ~/.workmain/integrations/gdrive/credentials.json  (chmod 600)
@@ -15,33 +22,26 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
+from oauthlib.oauth2.rfc6749.errors import OAuth2Error
 
 CREDENTIALS_PATH = Path.home() / ".workmain" / "integrations" / "gdrive" / "credentials.json"
 TOKEN_PATH       = Path.home() / ".workmain" / "integrations" / "gdrive" / "token.json"
 SCOPES           = ["https://www.googleapis.com/auth/drive.file"]
+LOGIN_TIMEOUT_SECONDS = 300
+
+_LOGIN_PROMPT = (
+    "Open this URL in a browser on this computer and sign in to Google:\n\n"
+    "{url}\n\n"
+    "Waiting for Google's redirect to localhost..."
+)
 
 
 class GDriveAuthError(Exception):
     """Raised when Google Drive authentication fails or credentials are missing."""
 
 
-def get_credentials() -> Credentials:
-    """
-    Load and return valid Google Drive credentials.
-
-    Behaviour:
-    - If TOKEN_PATH exists and is valid: return immediately.
-    - If token is expired but has a refresh token: refresh silently.
-    - If no token or refresh fails: run WSL-safe console flow (run_console),
-      which prints a URL for the user to visit and waits for a pasted auth code.
-    - Saves the token to TOKEN_PATH (chmod 600) after any new auth.
-
-    Returns:
-        Valid google.oauth2.credentials.Credentials instance.
-
-    Raises:
-        GDriveAuthError: If credentials.json is missing.
-    """
+def _require_client_secrets() -> None:
+    """Raise GDriveAuthError if the OAuth client secrets file is missing."""
     if not CREDENTIALS_PATH.exists():
         raise GDriveAuthError(
             f"Google Drive credentials not found at {CREDENTIALS_PATH}.\n"
@@ -49,26 +49,100 @@ def get_credentials() -> Credentials:
             "and place it at that path (chmod 600)."
         )
 
-    creds = None
 
-    if TOKEN_PATH.exists():
-        creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), SCOPES)
+def _write_token(creds: Credentials) -> None:
+    """Write creds to TOKEN_PATH, a file at mode 600 before any content goes in."""
+    TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(TOKEN_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "w") as token_file:
+        token_file.write(creds.to_json())
 
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            # WSL-safe console flow — prints URL, waits for pasted code
-            flow = InstalledAppFlow.from_client_secrets_file(
-                str(CREDENTIALS_PATH), SCOPES
-            )
-            creds = flow.run_console()
 
-        # Persist token (chmod 600)
-        TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
-        TOKEN_PATH.write_text(creds.to_json())
-        TOKEN_PATH.chmod(0o600)
+def get_credentials() -> Credentials:
+    """
+    Load and return valid Google Drive credentials, without ever logging in.
 
+    Behaviour:
+    - A valid saved token is returned as it is.
+    - An expired token with a refresh token is refreshed, saved and returned.
+    - Any case that needs a login raises GDriveAuthError naming
+      `workmain gdocs auth`, which runs login().
+
+    Returns:
+        Valid google.oauth2.credentials.Credentials instance.
+
+    Raises:
+        GDriveAuthError: If credentials.json is missing, there is no saved
+            token, or the saved token is not valid and cannot be refreshed.
+        google.auth.exceptions.RefreshError: If Google refuses the refresh.
+        ValueError: If token.json lacks a key google-auth requires.
+    """
+    _require_client_secrets()
+
+    if not TOKEN_PATH.exists():
+        raise GDriveAuthError(
+            f"No Google Drive token at {TOKEN_PATH}.\n"
+            "Run: workmain gdocs auth"
+        )
+
+    creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), SCOPES)
+
+    if creds.valid:
+        return creds
+
+    if creds.expired and creds.refresh_token:
+        creds.refresh(Request())
+        _write_token(creds)
+        return creds
+
+    raise GDriveAuthError(
+        "The saved Google Drive token is not valid and cannot be refreshed.\n"
+        "Run: workmain gdocs auth"
+    )
+
+
+def login() -> Credentials:
+    """
+    Sign in to Google through the loopback flow and save the new token.
+
+    Prints a URL to open in a browser on this computer; no browser is opened
+    here. Waits up to LOGIN_TIMEOUT_SECONDS for Google's redirect to a free
+    port on localhost, then saves the token at mode 600. A failed login leaves
+    any existing token as it was.
+
+    Returns:
+        The new google.oauth2.credentials.Credentials instance.
+
+    Raises:
+        GDriveAuthError: If credentials.json is missing, no sign-in arrives
+            within LOGIN_TIMEOUT_SECONDS, or Google refuses the sign-in.
+    """
+    _require_client_secrets()
+
+    flow = InstalledAppFlow.from_client_secrets_file(str(CREDENTIALS_PATH), SCOPES)
+    try:
+        creds = flow.run_local_server(
+            open_browser=False,
+            port=0,
+            timeout_seconds=LOGIN_TIMEOUT_SECONDS,
+            authorization_prompt_message=_LOGIN_PROMPT,
+        )
+    except AttributeError as exc:
+        # google-auth-oauthlib 1.2.0 signals a timeout only this way: no request
+        # arrives, and it calls .replace() on the missing request URI.
+        raise GDriveAuthError(
+            f"No sign-in arrived within {LOGIN_TIMEOUT_SECONDS} seconds.\n"
+            "Run: workmain gdocs auth"
+        ) from exc
+    except OAuth2Error as exc:
+        raise GDriveAuthError(f"Google refused the sign-in: {exc}") from exc
+
+    _write_token(creds)
     return creds
 
 

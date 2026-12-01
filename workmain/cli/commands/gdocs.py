@@ -31,10 +31,12 @@ from workmain.database.repositories.gdrive_repository import GDriveRepository
 from workmain.database.repositories.notes_repo import NotesRepository
 from workmain.integrations.gdrive import cache as folder_cache
 from workmain.integrations.gdrive.auth import (
+    LOGIN_TIMEOUT_SECONDS,
     GDriveAuthError,
     get_credentials,
     get_service,
     is_authenticated,
+    login,
 )
 from workmain.integrations.gdrive.client import GDriveClient, GDriveClientError
 
@@ -104,10 +106,12 @@ def _require_env_root() -> str:
 
 
 def _require_auth() -> None:
-    """Abort with a clear message if not authenticated.
+    """
+    Abort with a clear message if not authenticated.
 
-    Calls get_credentials() which silently refreshes an expired token if a
-    refresh token is present. Only raises if interactive login is required.
+    Calls get_credentials(), which silently refreshes an expired token if a
+    refresh token is present. It raises GDriveAuthError when a login is
+    needed, and never starts one: only `workmain gdocs auth` logs in.
     """
     try:
         get_credentials()
@@ -199,7 +203,9 @@ def gdocs_auth(reauth: bool):
     """
     Authenticate with Google Drive.
 
-    Uses a WSL-safe console flow (copy-paste URL + auth code — no browser spawn).
+    Prints a URL to open in a browser on this computer and sign in to Google.
+    WorkmAIn opens no browser itself. It waits up to five minutes for Google's
+    redirect to localhost, then saves the new token.
     Reuses an existing token if valid unless --reauth is passed.
     After auth, verifies the current month's folder structure in Drive.
 
@@ -218,9 +224,14 @@ def gdocs_auth(reauth: bool):
         return
 
     console.print("\n[cyan]Starting Google Drive authentication...[/cyan]")
-    console.print("[dim]A URL will be printed. Open it in your browser, sign in,\nthen paste the authorization code below.[/dim]\n")
+    console.print(
+        "[dim]A URL will be printed. Open it in a browser on this computer and sign in;\n"
+        "WorkmAIn opens no browser itself. It waits up to "
+        f"{LOGIN_TIMEOUT_SECONDS // 60} minutes for Google's redirect to localhost.[/dim]\n"
+    )
 
     try:
+        login()
         svc = get_service()
         client = GDriveClient(svc)
     except GDriveAuthError as exc:
