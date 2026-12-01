@@ -1,6 +1,6 @@
 # gdocs Commands on the Service Layer and the Output Module — Spec
 
-**Status:** Approved
+**Status:** Draft
 
 **Author:** Spanner
 
@@ -84,6 +84,7 @@
 | 20261201 | Caliper | 2, Spec defect, non-blocking: DR1 says `GDriveUnreachableError`'s message "names Google being unreachable". Since Ray's ruling (b), the same error also covers a `RefreshError` with `retryable` true. In that case Google was reached and answered with a 5xx, a 429, or a `server_error` / `temporarily_unavailable` / `internal_failure` body. A message that says "could not reach Google" would be wrong for that case. The implementer has to guess whether to write one message or two. This message is what `status` shows as the reason and what the EOD's `Error:` line shows. Fix: say that one message covers both cases (for example, Google could not be reached or is unavailable), or that it carries the original error's text. | Accepted. DR1 gives `GDriveUnreachableError` one message for both cases, that Google could not be reached or is unavailable, followed by the original error's text, and says where it is shown. |
 | 20261201 | Caliper | Pass at 31abc6a, changes since ba00eb1: 19 items checked, 0 blocking, 2 non-blocking. | n/a |
 | 20261201 | Ray | Correction to the Q1 ruling's record: "#281 (Clockify push)" came from the design study's F15 and is wrong. #322 converts `clockify_service.push` and `_record_clockify_link` to this spec's outside-call form (DR4, DR5), blocked by #207 and #281; #281's scope stays as written. The pattern comment is on #262 and #322, not #281. DR4 names #322. | DR4 |
+| 20261201 | Anvil | Discrepancy before step 1: DR11 says `gdocs auth`'s help "keeps its first three sentences, and its fourth becomes" the new wording. Counting the summary line, the fourth sentence is the five-minute wait, not the `Reuses an existing token…` line the new wording replaces, and DR11 says nothing of the `After auth…` line that follows. Anvil's reading: replace only the `Reuses…` line and keep the others. | Accepted (Spanner): a spec defect, the reading holds. DR11 names the one line it replaces and keeps every other line, `After auth…` included. DR11 is outside the Decision Log, so `Status` returns to `Draft` for Ray's re-approval (`docs/standards/1-workflow.md` §1.1). |
 
 ---
 
@@ -185,7 +186,7 @@ Read on this branch at `9d705b9`, whose application and test files equal `dev` `
 - **DR11 — Text and deletions that follow.**
   - `is_authenticated()` is deleted from `auth.py`, with its import and `__all__` entry in `workmain/integrations/gdrive/__init__.py`.
   - `_LOGIN_PROMPT` names the wait. Its last line becomes "Waiting up to N minutes for Google's redirect to localhost...", with N filled in from `LOGIN_TIMEOUT_SECONDS // 60` where the constant is defined. `{url}` stays its only placeholder, because google-auth-oauthlib 1.2.0 prints `authorization_prompt_message.format(url=auth_url)`, and any other placeholder raises `KeyError` when the login starts. `TestGDriveAuth` gains a test that formats `_LOGIN_PROMPT` with `url=` alone and finds the URL and the minutes in it.
-  - `gdocs auth`'s help keeps its first three sentences, and its fourth becomes `Reuses the saved token, refreshing it if needed, unless --reauth is passed.`
+  - `gdocs auth`'s help replaces one line, `Reuses an existing token if valid unless --reauth is passed.`, with `Reuses the saved token, refreshing it if needed, unless --reauth is passed.` Every other line of the docstring is unchanged, `After auth, verifies the current month's folder structure in Drive.` included: under DR9 the folders are still verified only after a sign-in.
   - `upload all`'s help says that after a failed upload it asks whether to continue, and that it exits non-zero when any upload failed.
 
 ### EOD (`workmain/workflows/eod_workflow.py`)
