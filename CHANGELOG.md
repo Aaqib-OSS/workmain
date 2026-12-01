@@ -7,6 +7,23 @@ and project versioning follows `docs/standards/2-git.md` §2.5.
 
 ## [Unreleased]
 
+## [1.65.0] - 2026-12-01
+
+The `gdocs` commands queried, decided and printed in one function, so their tests could only read printed text, and an upload called Drive inside an open database scope. They now go through a service and the output module, like the other converted groups. `gdocs upload all` reported a failed upload to the EOD as success; it now exits non-zero when any upload fails (#207, with #61 folded in).
+
+### Changed
+
+- `workmain/services/gdrive_service.py` (new): what is uploaded to Google Drive for a day, its duplicate check, the uploads and their records. `DriveArchive` is the outside-call dependency the command passes to the upload use case; it uploads and records the upload in a `UnitOfWork(record=True)` of its own, the form #262 and #322 follow.
+- `workmain/cli/commands/gdocs.py`: each command parses, builds a unit of work, calls the service and renders through the `Renderer`. `upload all` renders each attempt as it completes, asks whether to continue after a failed upload, then renders the summary and exits 1 or 3 when any upload failed. The duplicate hint says `--force` uploads another copy.
+- `gdocs auth` and `gdocs status` count a token as authenticated when it loads or refreshes, so `status` no longer reports an expired but refreshable token as not authenticated, and `gdocs auth` no longer asks for a sign-in an hour after the last refresh.
+- `workmain/workflows/eod_workflow.py`: the Drive step asks `Skip Drive upload? [Y/n]` and, on a decline, prints one generic line for every non-zero exit.
+
+### Fixed
+
+- `workmain/integrations/gdrive/auth.py`: a refused refresh, a token that cannot be loaded, and a refresh that cannot reach Google no longer escape as raw errors (#61). A Drive auth failure exits 3. A missing `credentials.json` raises `GDriveNotConfiguredError` and exits 1. A refresh that cannot reach Google, or that Google answers as unavailable, raises `GDriveUnreachableError`: exit 3, and `gdocs auth` starts no login for it. `is_authenticated()` is removed.
+
+Suite: 1991 passed, 0 failed, 0 skipped (note: 1 xfailed, 2 xpassed) (baseline 1895 passed, 0 failed, 0 skipped).
+
 ## [1.64.1] - 2026-12-01
 
 `workmain gdocs auth` could not obtain a Google Drive token. Its login called `InstalledAppFlow.run_console()`, which the pinned `google-auth-oauthlib` 1.2.0 does not have, and Google has blocked the copy-paste flow it used. Once a token could no longer be refreshed, Drive uploads stopped and nothing in WorkmAIn could get a new one. `gdocs auth` now logs in through the library's loopback flow, without launching a browser, and uploads never start a login (#317).
