@@ -181,7 +181,7 @@ Issue #317 gave #207 what "authenticated" means for both `gdocs auth` and `gdocs
 
 ## 6. Disposition
 
-- Promoted to: not yet. Q1–Q4 answered 20261201 (Ray). Q5 added at the re-read after #317 and answered 20261201 (Ray).
+- Promoted to: `../specs/GDOCS_COMMANDS_SPEC.md`. Q1–Q4 answered 20261201 (Ray). Q5 added at the re-read after #317 and answered 20261201 (Ray).
 - Outside findings, decided 20261201 (Ray):
   - F6 becomes its own issue, done before #207, which it blocks. Its spec states whether it splits the credential load from login in `auth.py` or leaves that split to #207. Once it lands, this study re-reads `auth.py`, because F5 and Q3 describe it as it was at `6b34481`.
     - 20261201 (Ray): #317 splits the credential load from login, so Q3 is narrowed to `RefreshError`, the exit-3 mapping and F7 (Q3's answer).
