@@ -1650,6 +1650,62 @@ class TestRecordFailureReachesTheOperator:
         assert _RECORD_FAILURE_LINE in result.message
 
 
+class TestGDocsCallSite:
+    """
+    _run_gdocs_step handles each non-zero exit `gdocs upload all` produces.
+
+    Exit 1 is a ServiceValidationError and exit 3 an IntegrationError (#207).
+    """
+
+    _STDERR = {
+        1: "Error: 1 of 3 Drive uploads failed\n",
+        3: "Error: No Google Drive token at /zqv/token.json.\nRun: workmain gdocs auth\n",
+    }
+
+    def _step(
+        self, code: int, *, interactive: bool, answer: str | None = None
+    ) -> tuple[EodStepResult, MagicMock]:
+        run = WorkmainRun(returncode=code, stderr=self._STDERR[code])
+        with patch('workmain.workflows.eod_workflow.run_workmain', return_value=run), \
+             patch('workmain.workflows.eod_workflow._is_interactive', return_value=interactive), \
+             patch('workmain.workflows.eod_workflow._prompt_choice',
+                   return_value=answer) as prompt:
+            result = _run_gdocs_step(dry_run=False, target_date=SENTINEL_DATE)
+        return result, prompt
+
+    @pytest.mark.parametrize('code', [1, 3])
+    def test_interactive_answered_yes_skips_the_upload_and_completes(
+        self, code: int, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        result, prompt = self._step(code, interactive=True, answer='y')
+
+        prompt.assert_called_once_with('  Skip Drive upload? [Y/n]', default='y')
+        assert result.status == EodStepStatus.COMPLETED
+        assert '  Drive upload skipped' in capsys.readouterr().out
+
+    @pytest.mark.parametrize('code', [1, 3])
+    def test_interactive_declined_fails_with_the_one_generic_line(
+        self, code: int, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        result, prompt = self._step(code, interactive=True, answer='n')
+
+        prompt.assert_called_once_with('  Skip Drive upload? [Y/n]', default='y')
+        assert result.status == EodStepStatus.FAILED
+        assert result.error == 'Drive upload declined by user'
+        out = capsys.readouterr().out
+        assert '  Fix the error above, then retry eod' in out
+        assert 'gdocs auth' not in out.replace(self._STDERR[code], '')
+
+    @pytest.mark.parametrize('code', [1, 3])
+    def test_unattended_fails_with_the_childs_stderr_in_the_error(self, code: int) -> None:
+        result, prompt = self._step(code, interactive=False)
+
+        prompt.assert_not_called()
+        assert result.status == EodStepStatus.FAILED
+        assert f'exit code {code}' in result.error
+        assert self._STDERR[code].strip() in result.error
+
+
 class TestSlackWeeklyStepFailure:
     """A failed `slack post weekly` child is a FAILED step unattended and names its exit code."""
 
