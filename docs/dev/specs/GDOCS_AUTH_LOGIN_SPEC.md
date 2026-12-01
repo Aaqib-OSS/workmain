@@ -1,6 +1,6 @@
 # `gdocs auth` login flow — Spec
 
-**Status:** Approved
+**Status:** Draft
 
 **Author:** Spanner
 
@@ -49,6 +49,7 @@
 | 20261201 | Caliper | Pass at fe52c65, changes since e63e9d4: 24 items checked, 0 blocking, 2 non-blocking. | n/a |
 | 20261201 | Ray | The old token is lost when a write fails after `O_TRUNC` empties the file (Caliper's second pass, finding 1). This stays as it is, with no issue: after #317 a lost token costs one `gdocs auth` sign-in. | Accepted |
 | 20261201 | Ray | Spec approved. | Accepted |
+| 20261201 | Anvil | Departure at step 2, before its commit: AC2.9 listed the lines its `git grep` returns. The docstrings step 1 and step 2 require, `auth.py`'s module and `get_credentials` docstrings and `_require_auth`'s, also contain the word, so the output could not match the list. The property held: `gdocs.py`'s call in `gdocs_auth` is the only call. Anvil's options: (a) a Decision Log row with no text change; (b) amend AC2.9; (c) reword the docstrings to avoid the word. | Option (b), Spanner: the defect is in the spec, and is fixed there. (a) is **Not taken**: it leaves a criterion whose check cannot produce the answer it states (§1.2). (c) is **Not taken**: it turns the check green the cheapest way and contradicts step 2's own wording. AC2.9 now classifies the hits instead of listing them, because docstring wording is below the contract. `**Status:**` back to `Draft` for Ray's re-approval (§1.1). |
 
 ---
 
@@ -143,7 +144,7 @@ Tests named here are in `tests/test_gdrive.py`. A test's paths sit under `tmp_pa
 | AC2.6 | `get_credentials()` still refreshes an expired token that has a refresh token, writes it as DR5 states: the existing file is narrowed to 600 before the new content goes in, and no `chmod` follows the write. It does not log in. | A test seeds an expired token with a refresh token at mode `0o644`, patches `Credentials.refresh` to set a new token and expiry, and asserts the returned credentials, the rewritten file, its mode 600, and that `InstalledAppFlow` was never used. The same `os.fchmod` spy as AC2.1 shows the existing file narrowed to 600 before content was written, and the `chmod` spies show no `chmod` after it (DR5). |
 | AC2.7 | Without a usable token, each upload command exits 1 at its auth check and never starts a login. Entry paths: `gdocs upload notes`, `report`, `clockify` and `all`. The EOD's Drive step reaches the same check through `gdocs upload all` in a subprocess, so the `all` case covers it; the subprocess wrapper itself is unchanged and not run. | A `CliRunner` test, parametrized over the four subcommands, with `GDRIVE_TIMECARDS_ROOT` set, a client secrets file and no token, asserts exit code 1, `isinstance(result.exception, SystemExit)` so that a crash cannot pass as the auth check's exit, and that the patched `InstalledAppFlow` was never used. |
 | AC2.8 | `gdocs auth` logs in on every path except its early return, and reports a failed login with exit 1 (DR7). Entry paths: `gdocs auth` with a valid token, which returns early; `gdocs auth --reauth` with a valid token; `gdocs auth` without a valid token; and `gdocs auth --reauth` when `login()` raises `GDriveAuthError`. | One `CliRunner` test per path, with `GDRIVE_TIMECARDS_ROOT` set and `is_authenticated`, `login`, `get_service` and `GDriveClient` patched at `workmain.cli.commands.gdocs`, so no token is read and nothing reaches Google. The first asserts exit 0 and that neither `login` nor `get_service` was called. The second and third assert exit 0, `login` called once, and `get_service` called after it. The fourth asserts exit 1, `isinstance(result.exception, SystemExit)`, and that neither `get_service` nor `GDriveClient` was called. |
-| AC2.9 | `login()` has one caller, `gdocs_auth` (DR2). | `git grep -n -w 'login' -- workmain` returns the definition in `auth.py`, its own docstring and messages, the call and import in `gdocs.py`, and three help-example lines that are not calls (`notes.py:264`, `notes.py:265`, `time.py:183`, each `"Fixed login bug"`). Read hit by hit, no other line is a call. |
+| AC2.9 | `login()` has one caller, `gdocs_auth` (DR2). | `git grep -n -w 'login' -- workmain`, read hit by hit. Exactly one hit is a call, in `gdocs_auth` in `gdocs.py`. The others are each one of these: the definition in `auth.py`, the import in `gdocs.py`, a docstring, comment or message line, or a help-example line. At `fe52c65` the help examples were `notes.py:264`, `notes.py:265` and `time.py:183`, each `"Fixed login bug"`. The results artifact records every hit with its class. Docstring wording is the implementer's, so the criterion classifies hits rather than listing them. |
 | AC3.1 | `gdocs auth`'s help text and pre-login message describe the flow it runs (DR3, DR7). | Ray reads `workmain gdocs auth --help` and the message printed in his AC1.1 run against DR3 and DR7, and states the result. |
 | AC4.1 | The full suite passes. | Bare `pytest` reports 0 failed. |
 
