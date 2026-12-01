@@ -1,24 +1,35 @@
 """
-Integration tests for Phase 7 Google Drive components: GDriveRepository (DB
-layer), cache.py (folder ID cache), _format_notes_markdown (§3.8 notes
-formatter), and the gdocs upload all dry-run path (CLI).
+Tests for the Google Drive integration.
+
+Covers GDriveRepository (DB layer), cache.py (folder ID cache),
+_format_notes_markdown (§3.8 notes formatter), the gdocs upload all dry-run
+path (CLI), auth.py's credential load and login (TestGDriveAuth), and the
+gdocs auth command and the upload commands' auth check (TestGDocsAuthCommand).
 
 All Drive API calls are mocked — no real Drive operations in this suite.
 """
 
 import json
-from datetime import date, datetime
+import os
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 from click.testing import CliRunner
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from oauthlib.oauth2.rfc6749.errors import AccessDeniedError
 from sqlalchemy.orm import Session
 
 from workmain.cli.commands.gdocs import _format_notes_markdown, _record_upload, gdocs
 from workmain.database.connection import DatabaseConnection
 from workmain.database.models import GDriveUpload
 from workmain.database.repositories.gdrive_repository import GDriveRepository
+from workmain.integrations.gdrive import auth as gdrive_auth
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -313,3 +324,300 @@ class TestDriveUploadRecord:
         assert result.exit_code == 0, result.output
         assert "sentinel-failed-record-id" in result.stderr
         assert "✓ Notes" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Drive authentication: get_credentials() and login()
+# ---------------------------------------------------------------------------
+
+_INVENTED_CLIENT_SECRETS = {
+    "installed": {
+        "client_id": "invented-client.apps.example.invalid",
+        "client_secret": "invented-client-secret",
+        "auth_uri": "https://accounts.example.invalid/o/oauth2/auth",
+        "token_uri": "https://oauth2.example.invalid/token",
+        "redirect_uris": ["http://localhost"],
+    }
+}
+
+
+def _patch_auth_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, client_secrets: bool = True
+) -> Path:
+    """
+    Point CREDENTIALS_PATH and TOKEN_PATH under tmp_path; return TOKEN_PATH.
+
+    TOKEN_PATH sits in a directory that does not exist yet, so a write has to
+    create it. The client secrets file is the invented one above.
+    """
+    credentials_path = tmp_path / "credentials.json"
+    token_path = tmp_path / "gdrive" / "token.json"
+    if client_secrets:
+        credentials_path.write_text(json.dumps(_INVENTED_CLIENT_SECRETS))
+    monkeypatch.setattr(gdrive_auth, "CREDENTIALS_PATH", credentials_path)
+    monkeypatch.setattr(gdrive_auth, "TOKEN_PATH", token_path)
+    return token_path
+
+
+def _seed_token(token_path: Path, *, refresh_token: str | None) -> None:
+    """Write an expired authorized-user token file, with every key google-auth requires."""
+    token_path.parent.mkdir(parents=True, exist_ok=True)
+    token_path.write_text(json.dumps({
+        "token": "invented-expired-access-token",
+        "refresh_token": refresh_token,
+        "token_uri": "https://oauth2.example.invalid/token",
+        "client_id": "invented-client.apps.example.invalid",
+        "client_secret": "invented-client-secret",
+        "scopes": gdrive_auth.SCOPES,
+        "expiry": "2000-01-01T00:00:00Z",
+    }))
+
+
+def _autospec_flow(flow_cls: MagicMock) -> MagicMock:
+    """Make the patched class's from_client_secrets_file return an autospecced flow."""
+    flow = create_autospec(InstalledAppFlow, instance=True)
+    flow_cls.from_client_secrets_file.return_value = flow
+    return flow
+
+
+@contextmanager
+def _spy_token_writes(token_path: Path) -> Iterator[list[tuple]]:
+    """
+    Record how TOKEN_PATH is opened, narrowed and chmodded, through the real calls.
+
+    Each event is ("open", flags, mode), ("fchmod", mode, size of the file at
+    that moment) or ("chmod", path).
+    """
+    events: list[tuple] = []
+    real_open, real_fchmod, real_chmod = os.open, os.fchmod, os.chmod
+
+    def open_spy(path, flags, mode=0o777, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if Path(path) == token_path:
+            events.append(("open", flags, mode))
+        return real_open(path, flags, mode, *args, **kwargs)
+
+    def fchmod_spy(fd, mode):  # noqa: ANN001, ANN202
+        events.append(("fchmod", mode, os.fstat(fd).st_size))
+        return real_fchmod(fd, mode)
+
+    real_path_chmod = Path.chmod
+
+    def chmod_spy(path, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        events.append(("chmod", path))
+        return real_chmod(path, *args, **kwargs)
+
+    def path_chmod_spy(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        events.append(("chmod", self))
+        return real_path_chmod(self, *args, **kwargs)
+
+    with patch("workmain.integrations.gdrive.auth.os.open", side_effect=open_spy), \
+         patch("workmain.integrations.gdrive.auth.os.fchmod", side_effect=fchmod_spy), \
+         patch("os.chmod", side_effect=chmod_spy), \
+         patch("pathlib.Path.chmod", autospec=True, side_effect=path_chmod_spy):
+        yield events
+
+
+class TestGDriveAuth:
+
+    def test_login_runs_the_loopback_flow_and_creates_the_token_at_600(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        token_path = _patch_auth_paths(tmp_path, monkeypatch)
+        new_creds = Credentials(
+            token="invented-access-token",
+            refresh_token="invented-refresh-token",
+            token_uri="https://oauth2.example.invalid/token",
+            client_id="invented-client.apps.example.invalid",
+            client_secret="invented-client-secret",
+            scopes=gdrive_auth.SCOPES,
+        )
+
+        old_umask = os.umask(0o022)
+        try:
+            with patch("workmain.integrations.gdrive.auth.InstalledAppFlow",
+                       autospec=True) as flow_cls, \
+                 _spy_token_writes(token_path) as events:
+                flow = _autospec_flow(flow_cls)
+                flow.run_local_server.return_value = new_creds
+                returned = gdrive_auth.login()
+        finally:
+            os.umask(old_umask)
+
+        assert returned is new_creds
+        call = flow.run_local_server.call_args
+        assert call.kwargs["open_browser"] is False
+        assert call.kwargs["port"] == 0
+        assert call.kwargs["timeout_seconds"] == gdrive_auth.LOGIN_TIMEOUT_SECONDS
+        assert "{url}" in call.kwargs["authorization_prompt_message"]
+        saved = json.loads(token_path.read_text())
+        assert saved["token"] == "invented-access-token"
+        assert saved["refresh_token"] == "invented-refresh-token"
+        assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
+        opens = [e for e in events if e[0] == "open"]
+        assert len(opens) == 1
+        assert opens[0][1] & os.O_CREAT
+        assert opens[0][2] == 0o600
+        assert ("fchmod", 0o600, 0) in events
+        assert [e for e in events if e[0] == "chmod"] == []
+
+    def test_login_with_no_sign_in_times_out_with_gdrive_auth_error_and_no_token(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        token_path = _patch_auth_paths(tmp_path, monkeypatch)
+        monkeypatch.setattr(gdrive_auth, "LOGIN_TIMEOUT_SECONDS", 0.2)
+
+        with pytest.raises(gdrive_auth.GDriveAuthError):
+            gdrive_auth.login()
+
+        assert not token_path.exists()
+
+    def test_login_refused_by_google_raises_gdrive_auth_error_and_keeps_the_token(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        token_path = _patch_auth_paths(tmp_path, monkeypatch)
+        _seed_token(token_path, refresh_token="invented-refresh-token")
+        seeded = token_path.read_bytes()
+
+        with patch("workmain.integrations.gdrive.auth.InstalledAppFlow",
+                   autospec=True) as flow_cls:
+            flow = _autospec_flow(flow_cls)
+            flow.run_local_server.side_effect = AccessDeniedError()
+            with pytest.raises(gdrive_auth.GDriveAuthError):
+                gdrive_auth.login()
+
+        assert token_path.read_bytes() == seeded
+
+    def test_login_without_client_secrets_raises_before_building_a_flow(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_auth_paths(tmp_path, monkeypatch, client_secrets=False)
+
+        with patch("workmain.integrations.gdrive.auth.InstalledAppFlow",
+                   autospec=True) as flow_cls:
+            with pytest.raises(gdrive_auth.GDriveAuthError):
+                gdrive_auth.login()
+
+        flow_cls.from_client_secrets_file.assert_not_called()
+
+    @pytest.mark.parametrize("token_file", ["missing", "expired_without_refresh_token"])
+    def test_get_credentials_needing_a_login_raises_and_never_logs_in(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, token_file: str
+    ) -> None:
+        token_path = _patch_auth_paths(tmp_path, monkeypatch)
+        if token_file == "expired_without_refresh_token":
+            _seed_token(token_path, refresh_token=None)
+
+        with patch("workmain.integrations.gdrive.auth.InstalledAppFlow",
+                   autospec=True) as flow_cls:
+            with pytest.raises(gdrive_auth.GDriveAuthError) as excinfo:
+                gdrive_auth.get_credentials()
+
+        assert "workmain gdocs auth" in str(excinfo.value)
+        assert flow_cls.mock_calls == []
+
+    def test_get_credentials_refreshes_an_expired_token_and_narrows_the_file_to_600(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        token_path = _patch_auth_paths(tmp_path, monkeypatch)
+        _seed_token(token_path, refresh_token="invented-refresh-token")
+        token_path.chmod(0o644)
+        new_expiry = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=1)
+
+        def fake_refresh(creds: Credentials, request: object) -> None:
+            creds.token = "invented-refreshed-access-token"
+            creds.expiry = new_expiry
+
+        with patch("workmain.integrations.gdrive.auth.InstalledAppFlow",
+                   autospec=True) as flow_cls, \
+             patch.object(Credentials, "refresh", autospec=True, side_effect=fake_refresh), \
+             _spy_token_writes(token_path) as events:
+            returned = gdrive_auth.get_credentials()
+
+        assert returned.token == "invented-refreshed-access-token"
+        assert returned.valid
+        saved = json.loads(token_path.read_text())
+        assert saved["token"] == "invented-refreshed-access-token"
+        assert saved["refresh_token"] == "invented-refresh-token"
+        assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
+        assert ("fchmod", 0o600, 0) in events
+        assert [e for e in events if e[0] == "chmod"] == []
+        assert flow_cls.mock_calls == []
+
+
+# ---------------------------------------------------------------------------
+# gdocs auth, and the upload commands' auth check
+# ---------------------------------------------------------------------------
+
+class TestGDocsAuthCommand:
+
+    @pytest.mark.parametrize("subcommand", ["notes", "report", "clockify", "all"])
+    def test_upload_without_a_token_exits_1_at_the_auth_check_and_never_logs_in(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, subcommand: str
+    ) -> None:
+        monkeypatch.setenv("GDRIVE_TIMECARDS_ROOT", "InventedTimecards")
+        _patch_auth_paths(tmp_path, monkeypatch)
+
+        with patch("workmain.integrations.gdrive.auth.InstalledAppFlow",
+                   autospec=True) as flow_cls:
+            result = CliRunner().invoke(gdocs, ["upload", subcommand])
+
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit)
+        assert flow_cls.mock_calls == []
+
+    def test_auth_with_a_valid_token_returns_early_without_logging_in(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GDRIVE_TIMECARDS_ROOT", "InventedTimecards")
+
+        with patch("workmain.cli.commands.gdocs.is_authenticated", return_value=True), \
+             patch("workmain.cli.commands.gdocs.login") as login, \
+             patch("workmain.cli.commands.gdocs.get_service") as get_service, \
+             patch("workmain.cli.commands.gdocs.GDriveClient"):
+            result = CliRunner().invoke(gdocs, ["auth"])
+
+        assert result.exit_code == 0, result.output
+        login.assert_not_called()
+        get_service.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("args", "token_valid"),
+        [(["auth", "--reauth"], True), (["auth"], False)],
+        ids=["reauth_with_a_valid_token", "no_valid_token"],
+    )
+    def test_auth_logs_in_then_builds_the_service(
+        self, monkeypatch: pytest.MonkeyPatch, args: list[str], token_valid: bool
+    ) -> None:
+        monkeypatch.setenv("GDRIVE_TIMECARDS_ROOT", "InventedTimecards")
+        calls = MagicMock()
+
+        with patch("workmain.cli.commands.gdocs.is_authenticated", return_value=token_valid), \
+             patch("workmain.cli.commands.gdocs.login") as login, \
+             patch("workmain.cli.commands.gdocs.get_service") as get_service, \
+             patch("workmain.cli.commands.gdocs.GDriveClient") as client_cls:
+            client_cls.return_value.ensure_period_structure.return_value = {}
+            calls.attach_mock(login, "login")
+            calls.attach_mock(get_service, "get_service")
+            result = CliRunner().invoke(gdocs, args)
+
+        assert result.exit_code == 0, result.output
+        login.assert_called_once_with()
+        get_service.assert_called_once_with()
+        assert [c[0] for c in calls.mock_calls] == ["login", "get_service"]
+
+    def test_auth_reauth_with_a_failed_login_exits_1_without_building_the_service(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GDRIVE_TIMECARDS_ROOT", "InventedTimecards")
+
+        with patch("workmain.cli.commands.gdocs.is_authenticated", return_value=True), \
+             patch("workmain.cli.commands.gdocs.login",
+                   side_effect=gdrive_auth.GDriveAuthError("invented failure")), \
+             patch("workmain.cli.commands.gdocs.get_service") as get_service, \
+             patch("workmain.cli.commands.gdocs.GDriveClient") as client_cls:
+            result = CliRunner().invoke(gdocs, ["auth", "--reauth"])
+
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit)
+        get_service.assert_not_called()
+        client_cls.assert_not_called()

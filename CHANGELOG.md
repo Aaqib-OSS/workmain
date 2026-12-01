@@ -7,6 +7,18 @@ and project versioning follows `docs/standards/2-git.md` §2.5.
 
 ## [Unreleased]
 
+## [1.64.1] - 2026-12-01
+
+`workmain gdocs auth` could not obtain a Google Drive token. Its login called `InstalledAppFlow.run_console()`, which the pinned `google-auth-oauthlib` 1.2.0 does not have, and Google has blocked the copy-paste flow it used. Once a token could no longer be refreshed, Drive uploads stopped and nothing in WorkmAIn could get a new one. `gdocs auth` now logs in through the library's loopback flow, without launching a browser, and uploads never start a login (#317).
+
+### Fixed
+
+- `workmain/integrations/gdrive/auth.py`: `get_credentials` loads and refreshes the token but never starts a login. Where one is needed it raises `GDriveAuthError` naming `workmain gdocs auth`, so an upload with no usable token exits 1 at once instead of starting a login. The non-interactive EOD would otherwise have waited on that login, unseen, for its 1800-second timeout. The new `login()` runs `run_local_server(open_browser=False, port=0, timeout_seconds=300)`: it prints a URL to open in a browser on this computer, and waits on `localhost` for Google's redirect. A timeout or a refused sign-in raises `GDriveAuthError` and leaves the existing token as it was.
+- Both token writes, after a refresh and after a login, create a new file at mode 600 and narrow an existing one to 600 before writing, instead of `chmod`-ing after the write.
+- `workmain/cli/commands/gdocs.py`: `gdocs auth` calls `login()`, and its help text and pre-login message describe the loopback flow. Without `--reauth`, it asks for a sign-in whenever `is_authenticated()` is false. Until #207 redefines "authenticated", that means whenever the last refresh is more than an hour old.
+
+Suite: 1895 passed, 0 failed, 0 skipped (note: 1 xfailed, 3 xpassed) (baseline 1880 passed, 0 failed, 0 skipped).
+
 ## [1.64.0] - 2026-11-28
 
 The active client was stored twice, as `clients.is_active` and as the `system_state` key `active_client_id`, and nothing kept the two in step. `clients status` and `clients list` could name different clients, a key naming a deleted client made note writes fail on their foreign key, and `slack set channel` crashed. The flag is now the only store. The database holds it to one row, and every lookup goes through `ClientRepository.get_active()` (#255).
