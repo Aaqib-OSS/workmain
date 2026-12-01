@@ -125,9 +125,9 @@ class NotesRepository:
     def get_by_date(
         self,
         target_date: date,
-        include_tags: Optional[List[str]] = None,
-        exclude_tags: Optional[List[str]] = None
-    ) -> List[Note]:
+        include_tags: list[str] | None = None,
+        exclude_tags: list[str] | None = None
+    ) -> list[Note]:
         """
         Get all notes for a specific date.
         

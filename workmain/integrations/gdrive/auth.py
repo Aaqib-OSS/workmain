@@ -3,7 +3,11 @@ OAuth2 credential management for the Google Drive integration.
 
 Loading and logging in are separate. get_credentials() loads the saved token
 and refreshes it when it has expired; it never starts a login, and raises
-GDriveAuthError when one is needed. login(), called only by
+GDriveAuthError for every failure, so a caller catches one type. Two
+subclasses say when a login is not the remedy: GDriveNotConfiguredError when
+credentials.json is missing, setup the operator has not done, and
+GDriveUnreachableError when the refresh could not reach Google or Google
+answered that it is unavailable. login(), called only by
 `workmain gdocs auth`, runs the library's loopback flow: it prints a URL to open
 in a browser on this computer, opens no browser itself, and waits up to
 LOGIN_TIMEOUT_SECONDS for Google's redirect to a port on localhost. Both write
@@ -18,6 +22,7 @@ Scope:            https://www.googleapis.com/auth/drive.file
 import os
 from pathlib import Path
 
+from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -29,10 +34,12 @@ TOKEN_PATH       = Path.home() / ".workmain" / "integrations" / "gdrive" / "toke
 SCOPES           = ["https://www.googleapis.com/auth/drive.file"]
 LOGIN_TIMEOUT_SECONDS = 300
 
+# {url} is the only placeholder: google-auth-oauthlib prints
+# authorization_prompt_message.format(url=auth_url), so the minutes are filled in here.
 _LOGIN_PROMPT = (
     "Open this URL in a browser on this computer and sign in to Google:\n\n"
     "{url}\n\n"
-    "Waiting for Google's redirect to localhost..."
+    f"Waiting up to {LOGIN_TIMEOUT_SECONDS // 60} minutes for Google's redirect to localhost..."
 )
 
 
@@ -40,10 +47,22 @@ class GDriveAuthError(Exception):
     """Raised when Google Drive authentication fails or credentials are missing."""
 
 
+class GDriveNotConfiguredError(GDriveAuthError):
+    """Raised when the OAuth client secrets file, credentials.json, is missing."""
+
+
+class GDriveUnreachableError(GDriveAuthError):
+    """
+    Raised when a token refresh could not reach Google or Google answered that it is unavailable.
+
+    A login cannot fix it, so its message does not name `workmain gdocs auth`.
+    """
+
+
 def _require_client_secrets() -> None:
-    """Raise GDriveAuthError if the OAuth client secrets file is missing."""
+    """Raise GDriveNotConfiguredError if the OAuth client secrets file is missing."""
     if not CREDENTIALS_PATH.exists():
-        raise GDriveAuthError(
+        raise GDriveNotConfiguredError(
             f"Google Drive credentials not found at {CREDENTIALS_PATH}.\n"
             "Download your OAuth client secret from Google Cloud Console\n"
             "and place it at that path (chmod 600)."
@@ -70,17 +89,21 @@ def get_credentials() -> Credentials:
     Behaviour:
     - A valid saved token is returned as it is.
     - An expired token with a refresh token is refreshed, saved and returned.
-    - Any case that needs a login raises GDriveAuthError naming
-      `workmain gdocs auth`, which runs login().
+    - Every failure raises GDriveAuthError, from the original error where
+      there is one, and leaves token.json as it was. Where a login is the
+      remedy, the message names `workmain gdocs auth`, which runs login().
 
     Returns:
         Valid google.oauth2.credentials.Credentials instance.
 
     Raises:
-        GDriveAuthError: If credentials.json is missing, there is no saved
-            token, or the saved token is not valid and cannot be refreshed.
-        google.auth.exceptions.RefreshError: If Google refuses the refresh.
-        ValueError: If token.json lacks a key google-auth requires.
+        GDriveNotConfiguredError: If credentials.json is missing.
+        GDriveUnreachableError: If the refresh could not reach Google
+            (TransportError), or Google answered that it is unavailable
+            (a RefreshError that google-auth marks retryable).
+        GDriveAuthError: If there is no saved token, token.json cannot be
+            loaded, Google refuses the refresh (any other RefreshError), or
+            the saved token is not valid and cannot be refreshed.
     """
     _require_client_secrets()
 
@@ -90,13 +113,30 @@ def get_credentials() -> Credentials:
             "Run: workmain gdocs auth"
         )
 
-    creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), SCOPES)
+    try:
+        creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), SCOPES)
+    except ValueError as exc:
+        # json.JSONDecodeError, for a file that is not JSON, is a ValueError.
+        raise GDriveAuthError(
+            f"The saved Google Drive token at {TOKEN_PATH} cannot be loaded: {exc}\n"
+            "Run: workmain gdocs auth"
+        ) from exc
 
     if creds.valid:
         return creds
 
     if creds.expired and creds.refresh_token:
-        creds.refresh(Request())
+        try:
+            creds.refresh(Request())
+        except TransportError as exc:
+            raise GDriveUnreachableError(_unreachable_message(exc)) from exc
+        except RefreshError as exc:
+            if exc.retryable:
+                raise GDriveUnreachableError(_unreachable_message(exc)) from exc
+            raise GDriveAuthError(
+                f"Google refused to refresh the saved Google Drive token: {exc}\n"
+                "Run: workmain gdocs auth"
+            ) from exc
         _write_token(creds)
         return creds
 
@@ -104,6 +144,11 @@ def get_credentials() -> Credentials:
         "The saved Google Drive token is not valid and cannot be refreshed.\n"
         "Run: workmain gdocs auth"
     )
+
+
+def _unreachable_message(exc: Exception) -> str:
+    """Return GDriveUnreachableError's one message, followed by the original error's text."""
+    return f"Google could not be reached or is unavailable, so the Google Drive token was not refreshed: {exc}"
 
 
 def login() -> Credentials:
@@ -119,8 +164,9 @@ def login() -> Credentials:
         The new google.oauth2.credentials.Credentials instance.
 
     Raises:
-        GDriveAuthError: If credentials.json is missing, no sign-in arrives
-            within LOGIN_TIMEOUT_SECONDS, or Google refuses the sign-in.
+        GDriveNotConfiguredError: If credentials.json is missing.
+        GDriveAuthError: If no sign-in arrives within LOGIN_TIMEOUT_SECONDS,
+            or Google refuses the sign-in.
     """
     _require_client_secrets()
 
@@ -154,26 +200,9 @@ def get_service():
         Authenticated Drive v3 Resource object.
 
     Raises:
-        GDriveAuthError: If credentials.json is missing.
+        GDriveAuthError: As get_credentials() raises it, its subclasses
+            included.
     """
     creds = get_credentials()
     return build("drive", "v3", credentials=creds)
 
-
-def is_authenticated() -> bool:
-    """
-    Return True if a valid (non-expired) token exists without attempting refresh.
-
-    Used by `gdocs status` for a quick auth state check — does not trigger
-    any OAuth flow.
-
-    Returns:
-        True if TOKEN_PATH exists and the token is currently valid.
-    """
-    if not TOKEN_PATH.exists():
-        return False
-    try:
-        creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), SCOPES)
-        return creds is not None and creds.valid
-    except Exception:
-        return False

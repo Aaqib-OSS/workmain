@@ -1215,14 +1215,14 @@ def _run_gdocs_step(dry_run: bool, target_date: date) -> EodStepResult:
                     error=run.failure_message("Drive upload"),
                 )
             action = _prompt_choice(
-                "  Not authenticated. Skip Drive upload? [Y/n]",
+                "  Skip Drive upload? [Y/n]",
                 default='y',
             )
 
             if action in ('', 'y', 'yes'):
                 print("  Drive upload skipped")
             else:
-                print("  Run 'workmain gdocs auth' then retry eod")
+                print("  Fix the error above, then retry eod")
                 return EodStepResult(
                     status=EodStepStatus.FAILED,
                     error="Drive upload declined by user"

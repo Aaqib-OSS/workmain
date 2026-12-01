@@ -28,7 +28,14 @@ from typing import Dict, List, Optional, Type
 
 from sqlalchemy.exc import IntegrityError
 
-from workmain.database.models import Client, Meeting, Note, TaskStatus, TimeEntry
+from workmain.database.models import (
+    Client,
+    GDriveUpload,
+    Meeting,
+    Note,
+    TaskStatus,
+    TimeEntry,
+)
 from workmain.database.repositories.client_repository import ClientRepository
 from workmain.database.repositories.system_state_repository import SystemStateRepository
 from workmain.services.unit_of_work import _OPEN_SCOPE_MESSAGE, _REENTRY_MESSAGE
@@ -314,6 +321,72 @@ class FakeClientRepository:
         return self._client(flagged[0]) if flagged else None
 
 
+class FakeGDriveRepository:
+    """
+    The gdrive_uploads table, held in store['gdrive_uploads'].
+
+    Row shape, a dict keyed by id under store['gdrive_uploads']:
+        gdrive_uploads: id, local_path, drive_file_id, drive_folder_id,
+            filename, upload_type, upload_date, created_at (naive: the
+            column is timestamp without time zone, 0001_baseline.sql, so
+            the real repository reads back naive values).
+    """
+
+    _TABLE = 'gdrive_uploads'
+
+    def __init__(self, store: dict) -> None:
+        """
+        Build the repository over the shared store.
+
+        Args:
+            store: The fake unit of work's store
+        """
+        self._store = store
+
+    def record_upload(
+        self,
+        local_path: str,
+        drive_file_id: str,
+        drive_folder_id: str,
+        filename: str,
+        upload_type: str,
+        upload_date: date,
+    ) -> GDriveUpload:
+        """Write an upload row stamped with a naive datetime.now() and return it."""
+        rows = self._store.setdefault(self._TABLE, {})
+        upload_id = _next_id(rows)
+        rows[upload_id] = {
+            'id': upload_id,
+            'local_path': local_path,
+            'drive_file_id': drive_file_id,
+            'drive_folder_id': drive_folder_id,
+            'filename': filename,
+            'upload_type': upload_type,
+            'upload_date': upload_date,
+            'created_at': datetime.now(),
+        }
+        return GDriveUpload(**rows[upload_id])
+
+    def get_recent_uploads(self, limit: int = 5) -> list[GDriveUpload]:
+        """Return at most limit uploads, newest created_at first; ties come in no set order."""
+        rows = sorted(
+            _rows(self._store, self._TABLE).values(),
+            key=lambda row: row['created_at'],
+            reverse=True,
+        )
+        return [GDriveUpload(**row) for row in rows[:limit]]
+
+    def already_uploaded(
+        self, filename: str, upload_date: date, upload_type: str
+    ) -> bool:
+        """Return whether a row matches the filename, date and type."""
+        return any(
+            (row['filename'], row['upload_date'], row['upload_type'])
+            == (filename, upload_date, upload_type)
+            for row in _rows(self._store, self._TABLE).values()
+        )
+
+
 class FakeNotesRepository:
     """
     The notes table, held in store['notes'], and the meetings it names.
@@ -366,6 +439,30 @@ class FakeNotesRepository:
         """Return the note with its meeting, or None if not found."""
         row = _rows(self._store, 'notes').get(note_id)
         return None if row is None else _build_note(self._store, row)
+
+    def get_by_date(
+        self,
+        target_date: date,
+        include_tags: list[str] | None = None,
+        exclude_tags: list[str] | None = None
+    ) -> list[Note]:
+        """
+        Return the notes whose created_date is target_date, ordered by created_at.
+
+        include_tags keeps the notes sharing at least one tag with it, and
+        exclude_tags drops the notes holding any of its tags, as the
+        repository's && and @> filters do.
+        """
+        rows = [
+            row for row in _rows(self._store, 'notes').values()
+            if row['created_at'] is not None and row['created_at'].date() == target_date
+        ]
+        if include_tags:
+            rows = [row for row in rows if set(row['tags']) & set(include_tags)]
+        if exclude_tags:
+            rows = [row for row in rows if not set(row['tags']) & set(exclude_tags)]
+        rows.sort(key=lambda row: row['created_at'])
+        return [_build_note(self._store, row) for row in rows]
 
 
 class FakeTaskStatusRepository:
@@ -708,6 +805,7 @@ class FakeUnitOfWork:
 
     REPOSITORIES: Dict[str, type] = {
         'clients': FakeClientRepository,
+        'gdrive_uploads': FakeGDriveRepository,
         'meetings': FakeMeetingsRepository,
         'notes': FakeNotesRepository,
         'system_state': FakeSystemStateRepository,
