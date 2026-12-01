@@ -28,8 +28,6 @@ Complete. All six steps shipped as the spec states them, one commit each.
   - Also at step 4, one test run reached the network and was fixed within the step.
   - All three are in §4.
 
-Five criteria wait on Ray's reading: AC1.1, AC3.1, AC4.1, AC5.1 and AC7.1. The tables they name are in §5.
-
 ## 2. What shipped, by step
 
 | Step | Delivered | Files changed | Tests |
@@ -45,16 +43,16 @@ Five criteria wait on Ray's reading: AC1.1, AC3.1, AC4.1, AC5.1 and AC7.1. The t
 
 | AC | Status | Evidence |
 | --- | --- | --- |
-| AC1.1 | **Not met** | `Awaiting Ray`: § Commands and the service functions they call. The `git grep -n -e 'get_session(' … -e get_db -- workmain/cli/commands/gdocs.py` search returns nothing (exit 1), and `python3 automation/session_param_check.py workmain/services/gdrive_service.py` exits 0. |
+| AC1.1 | Met | Ray, 20261201: § Commands and the service functions they call. The `git grep -n -e 'get_session(' … -e get_db -- workmain/cli/commands/gdocs.py` search returns nothing (exit 1), and `python3 automation/session_param_check.py workmain/services/gdrive_service.py` exits 0. |
 | AC1.2 | Met | `grep -n 'workmain/services/gdrive_service.py' docs/ARCHITECTURE.md` returns one line (66); `python3 automation/architecture_check.py` prints `New findings: 0`. |
 | AC1.3 | Met | `git grep -n -w is_authenticated -- workmain/integrations/gdrive workmain/cli/commands/gdocs.py workmain/services tests/test_gdrive.py tests/test_gdrive_service.py` and the `gdrive_auth.` / `gdrive.auth.` / `gdocs.is_authenticated` search both return nothing (exit 1). |
 | AC1.4 | Met | `pytest tests/test_gdrive.py::TestGDriveAuth tests/test_gdrive_service.py` with the two `TestWiring` tests: 73 passed. DR1's five cases: `TestGDriveAuth::test_get_credentials_with_an_unloadable_token_raises_gdrive_auth_error_naming_gdocs_auth`, `…_with_a_refresh_google_refuses_…`, `…_with_a_refresh_that_cannot_reach_google_raises_unreachable`, `…_with_a_retryable_refresh_error_raises_unreachable`, `…_without_client_secrets_raises_gdrive_not_configured_error`; `TestOpenArchive::test_any_other_auth_failure_raises_integration_error` and `::test_missing_client_secrets_raise_service_validation_error`. |
 | AC2.1 | Met | `git grep -nE -e '\brich\b' -e 'click\.echo' -e 'console\.' -e '\bprint\(' -- workmain/cli/commands/gdocs.py` returns nothing (exit 1). |
-| AC3.1 | **Not met** | `Awaiting Ray`: § Service functions and their tests. `pytest tests/test_gdrive_service.py tests/test_fake_unit_of_work.py`: 246 passed. |
-| AC4.1 | **Not met** | `Awaiting Ray`: § Command paths and their tests. `pytest tests/test_gdrive.py` with `HOME` an empty directory: 41 passed, and the directory is still empty afterwards. |
-| AC5.1 | **Not met** | `Awaiting Ray`: § Earlier tests and their replacements. `git grep -n -w -e 'xfail(reason="#207")' -e _format_notes_markdown -e _record_upload -e TestGDocsAuthCommand -e TestGDocsCLI -- tests` returns nothing (exit 1). |
+| AC3.1 | Met | Ray, 20261201: § Service functions and their tests. `pytest tests/test_gdrive_service.py tests/test_fake_unit_of_work.py`: 246 passed. |
+| AC4.1 | Met | Ray, 20261201: § Command paths and their tests. `pytest tests/test_gdrive.py` with `HOME` an empty directory: 41 passed, and the directory is still empty afterwards. |
+| AC5.1 | Met | Ray, 20261201: § Earlier tests and their replacements. `git grep -n -w -e 'xfail(reason="#207")' -e _format_notes_markdown -e _record_upload -e TestGDocsAuthCommand -e TestGDocsCLI -- tests` returns nothing (exit 1). |
 | AC6.1 | Met | A bare `pytest`: 1991 passed, 0 failed, 0 skipped (1 xfailed, 2 xpassed). |
-| AC7.1 | **Not met** | `Awaiting Ray`: § EOD call site. `pytest tests/test_eod_workflow.py::TestGDocsCallSite tests/test_eod_workflow.py::TestRecordFailureReachesTheOperator`: 11 passed. |
+| AC7.1 | Met | Ray, 20261201: § EOD call site. `pytest tests/test_eod_workflow.py::TestGDocsCallSite tests/test_eod_workflow.py::TestRecordFailureReachesTheOperator`: 11 passed. |
 
 ## 4. Deviations and decisions
 
