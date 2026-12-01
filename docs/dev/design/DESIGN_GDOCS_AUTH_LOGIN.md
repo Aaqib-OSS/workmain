@@ -1,6 +1,6 @@
 # `gdocs auth` login flow — Design Study
 
-**Status:** Active
+**Status:** Shipped
 
 **Kind:** Design study
 

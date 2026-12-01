@@ -1,6 +1,6 @@
 # `gdocs auth` login flow — Implementation Results
 
-**Status:** Active
+**Status:** Shipped
 
 **Author:** Anvil
 
@@ -74,6 +74,7 @@ The code is complete. `get_credentials` no longer starts a login. It loads the t
   - The 4 AC2.7 tests against `auth.py` and `gdocs.py` at `448599d` failed on `isinstance(result.exception, SystemExit)`. Each upload exited 1 by crashing with that `TypeError` while starting a login. They pass from step 1 on.
 - **Architecture and style:** `python3 automation/architecture_check.py`: 0 new findings at each step. `python3 automation/style_check.py`: PASS at each step.
 - **Live verification:** Ray's AC1.1 run on the working branch, 20261201 (§ 3 AC1.1).
+- **Close-out:** bare `pytest` at `4078435`: 1895 passed, 0 failed, 0 skipped (plus 1 xfailed, 3 xpassed). On pull request #319 at the release commit `6fc5036`, every check passed: Application suite, Style check on changed lines, Commit messages, Session rules, and CodeQL (Analyze actions and python). `automation/closeout_acs.py` exits 0, and `automation/check_release_integrity.py --no-remote` exits 0 with v1.64.1 in `workmain/__version__.py` and `CHANGELOG.md`.
 
 **AC2.9 hits**, from `git grep -n -w 'login' -- workmain` at `b4df739`:
 

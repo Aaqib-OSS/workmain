@@ -1,6 +1,6 @@
 # `gdocs auth` login flow — Spec
 
-**Status:** Approved
+**Status:** Shipped
 
 **Author:** Spanner
 
