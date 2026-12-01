@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 from click.testing import CliRunner
+from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from oauthlib.oauth2.rfc6749.errors import AccessDeniedError
@@ -542,6 +543,97 @@ class TestGDriveAuth:
         assert ("fchmod", 0o600, 0) in events
         assert [e for e in events if e[0] == "chmod"] == []
         assert flow_cls.mock_calls == []
+
+    @pytest.mark.parametrize(
+        "content",
+        ["{not json", json.dumps({"token": "invented-access-token"})],
+        ids=["unparseable", "missing_required_keys"],
+    )
+    def test_get_credentials_with_an_unloadable_token_raises_gdrive_auth_error_naming_gdocs_auth(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str
+    ) -> None:
+        token_path = _patch_auth_paths(tmp_path, monkeypatch)
+        token_path.parent.mkdir(parents=True)
+        token_path.write_text(content)
+
+        with pytest.raises(gdrive_auth.GDriveAuthError) as excinfo:
+            gdrive_auth.get_credentials()
+
+        assert type(excinfo.value) is gdrive_auth.GDriveAuthError
+        assert isinstance(excinfo.value.__cause__, ValueError)
+        assert "workmain gdocs auth" in str(excinfo.value)
+        assert token_path.read_text() == content
+
+    def test_get_credentials_with_a_refresh_google_refuses_raises_gdrive_auth_error_naming_gdocs_auth(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        token_path = _patch_auth_paths(tmp_path, monkeypatch)
+        _seed_token(token_path, refresh_token="invented-refresh-token")
+        seeded = token_path.read_bytes()
+        refused = RefreshError(
+            "invalid_grant: Token has been expired or revoked.",
+            {"error": "invalid_grant"},
+            retryable=False,
+        )
+
+        with patch.object(Credentials, "refresh", autospec=True, side_effect=refused):
+            with pytest.raises(gdrive_auth.GDriveAuthError) as excinfo:
+                gdrive_auth.get_credentials()
+
+        assert type(excinfo.value) is gdrive_auth.GDriveAuthError
+        assert excinfo.value.__cause__ is refused
+        assert "workmain gdocs auth" in str(excinfo.value)
+        assert token_path.read_bytes() == seeded
+
+    def test_get_credentials_with_a_refresh_that_cannot_reach_google_raises_unreachable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        token_path = _patch_auth_paths(tmp_path, monkeypatch)
+        _seed_token(token_path, refresh_token="invented-refresh-token")
+        seeded = token_path.read_bytes()
+        unreachable = TransportError("invented connection refused")
+
+        with patch.object(Credentials, "refresh", autospec=True, side_effect=unreachable):
+            with pytest.raises(gdrive_auth.GDriveUnreachableError) as excinfo:
+                gdrive_auth.get_credentials()
+
+        assert excinfo.value.__cause__ is unreachable
+        assert "invented connection refused" in str(excinfo.value)
+        assert "gdocs auth" not in str(excinfo.value)
+        assert token_path.read_bytes() == seeded
+
+    def test_get_credentials_with_a_retryable_refresh_error_raises_unreachable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        token_path = _patch_auth_paths(tmp_path, monkeypatch)
+        _seed_token(token_path, refresh_token="invented-refresh-token")
+        seeded = token_path.read_bytes()
+        unavailable = RefreshError(
+            "temporarily_unavailable: invented outage",
+            {"error": "temporarily_unavailable"},
+            retryable=True,
+        )
+
+        with patch.object(Credentials, "refresh", autospec=True, side_effect=unavailable):
+            with pytest.raises(gdrive_auth.GDriveUnreachableError) as excinfo:
+                gdrive_auth.get_credentials()
+
+        assert excinfo.value.__cause__ is unavailable
+        assert "invented outage" in str(excinfo.value)
+        assert "gdocs auth" not in str(excinfo.value)
+        assert token_path.read_bytes() == seeded
+
+    def test_get_credentials_without_client_secrets_raises_gdrive_not_configured_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        token_path = _patch_auth_paths(tmp_path, monkeypatch, client_secrets=False)
+        _seed_token(token_path, refresh_token="invented-refresh-token")
+
+        with pytest.raises(gdrive_auth.GDriveNotConfiguredError) as excinfo:
+            gdrive_auth.get_credentials()
+
+        assert isinstance(excinfo.value, gdrive_auth.GDriveAuthError)
+        assert str(gdrive_auth.CREDENTIALS_PATH) in str(excinfo.value)
 
 
 # ---------------------------------------------------------------------------
