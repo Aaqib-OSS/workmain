@@ -1,6 +1,6 @@
 # `gdocs auth` login flow — Spec
 
-**Status:** Draft
+**Status:** Approved
 
 **Author:** Spanner
 
@@ -47,6 +47,8 @@
 | 20261201 | Caliper | 1, Spec defect, non-blocking: DR5's title says the token file is "never readable by anyone but its owner, at any point of a write". DR5's steps give that only for a newly created file. For an existing file at a wider mode (AC2.6 seeds one at `0o644`), another user who opened it before `os.fchmod` still has a readable descriptor afterwards, and the new token is then written through it. Separately, `O_TRUNC` empties the existing token before the write, so a write that fails partway (for example, disk full) loses the old token. Today's `write_text` (`auth.py:69`) has the same flaw. Fix: either (a) retitle DR5 to what its steps do: a new file is created at 600, and an existing file is narrowed to 600 before any content goes in, or (b) write to a temp file created at 600 in the same directory and `os.replace` it onto `TOKEN_PATH`. Recommended: (a). The exposure needs the file to be wider than 600 already, which today's code never leaves it. (b) changes what Ray ruled. | Accepted, option (a): DR5 is retitled to what its steps do, and AC2.1 and AC2.6 state the same property. Option (b), a temp file and `os.replace`, is **Not taken**. Ray ruled the mechanism, and the exposure needs a file already wider than 600, which no WorkmAIn write leaves. The loss of the old token when a write fails after `O_TRUNC` is an existing defect today's `write_text` shares. It is reported to Ray in one line. |
 | 20261201 | Caliper | 1, Spec defect, non-blocking: AC2.9 says what `git grep -n -w 'login' -- workmain` returns, but the list is incomplete. At `fe52c65` the command also returns `workmain/cli/commands/notes.py:264`, `:265` and `workmain/cli/commands/time.py:183`, which are "Fixed login bug" lines in the help examples, not calls. "No other call" can still be judged, but the output won't match the list. Fix: add those three lines to the expected output as non-calls. | Accepted. AC2.9 lists the three help-example hits as non-calls. |
 | 20261201 | Caliper | Pass at fe52c65, changes since e63e9d4: 24 items checked, 0 blocking, 2 non-blocking. | n/a |
+| 20261201 | Ray | The old token is lost when a write fails after `O_TRUNC` empties the file (Caliper's second pass, finding 1). This stays as it is, with no issue: after #317 a lost token costs one `gdocs auth` sign-in. | Accepted |
+| 20261201 | Ray | Spec approved. | Accepted |
 
 ---
 
