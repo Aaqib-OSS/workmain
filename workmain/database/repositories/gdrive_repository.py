@@ -98,7 +98,7 @@ class GDriveRepository:
             .all()
         )
 
-    def get_recent_uploads(self, limit: int = 5) -> List[GDriveUpload]:
+    def get_recent_uploads(self, limit: int = 5) -> list[GDriveUpload]:
         """
         Return the most recent uploads across all types.
 

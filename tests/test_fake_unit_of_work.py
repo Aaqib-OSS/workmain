@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from tests.mocks.fake_unit_of_work import (
     FakeClientRepository,
+    FakeGDriveRepository,
     FakeMeetingsRepository,
     FakeNotesRepository,
     FakeSystemStateRepository,
@@ -26,6 +27,7 @@ from tests.mocks.fake_unit_of_work import (
     FakeUnitOfWork,
 )
 from workmain.database.models import (
+    GDriveUpload,
     Meeting,
     Note,
     Project,
@@ -34,6 +36,7 @@ from workmain.database.models import (
     TimeEntry,
 )
 from workmain.database.repositories.client_repository import ClientRepository
+from workmain.database.repositories.gdrive_repository import GDriveRepository
 from workmain.database.repositories.meetings_repo import MeetingsRepository
 from workmain.database.repositories.notes_repo import NotesRepository
 from workmain.database.repositories.reports_repo import ReportsRepository
@@ -614,13 +617,79 @@ class TestFakeClientRefusesTwoFlaggedClients:
 
 @pytest.mark.parametrize('kind', ['real', 'fake'])
 class TestNotesContract:
-    """FakeNotesRepository.get_by_id answers as NotesRepository.get_by_id does."""
+    """Each FakeNotesRepository method answers as NotesRepository does."""
 
     @staticmethod
     def _repository(kind: str, db_session: Session, store: dict) -> NotesRepository:
         if kind == 'real':
             return NotesRepository(db_session)
         return FakeNotesRepository(store)
+
+    @staticmethod
+    def _seed_dated_notes(kind: str, db_session: Session, store: dict) -> None:
+        """Seed four notes: three on 2099-01-02, out of time order, and one on 2099-01-03."""
+        seeds = [
+            ('ZqvLate', ['carry-forward', 'internal-only'], datetime(2099, 1, 2, 16, 0)),
+            ('ZqvEarly', ['client-report'], datetime(2099, 1, 2, 8, 0)),
+            ('ZqvInfo', ['info-only'], datetime(2099, 1, 2, 12, 0)),
+            ('ZqvNextDay', ['client-report'], datetime(2099, 1, 3, 8, 0)),
+        ]
+        if kind == 'real':
+            repo = NotesRepository(db_session)
+            for content, tags, stamp in seeds:
+                repo.create(content=content, tags=tags, created_at=stamp)
+            db_session.expunge_all()
+            return
+        rows = store.setdefault('notes', {})
+        for note_id, (content, tags, stamp) in enumerate(seeds, start=1):
+            rows[note_id] = {
+                'id': note_id, 'content': content, 'tags': tags, 'source': 'ad-hoc',
+                'created_at': stamp, 'meeting_id': None, 'project_id': None, 'client_id': None,
+            }
+
+    def test_get_by_date_returns_the_dates_notes_ordered_by_created_at(
+        self, kind: str, db_session: Session
+    ) -> None:
+        store: dict = {}
+        self._seed_dated_notes(kind, db_session, store)
+
+        notes = self._repository(kind, db_session, store).get_by_date(date(2099, 1, 2))
+
+        assert [n.content for n in notes] == ['ZqvEarly', 'ZqvInfo', 'ZqvLate']
+        assert notes[2].tags == ['carry-forward', 'internal-only']
+        assert notes[2].created_at == datetime(2099, 1, 2, 16, 0)
+
+    def test_get_by_date_with_include_tags_keeps_notes_sharing_a_tag(
+        self, kind: str, db_session: Session
+    ) -> None:
+        store: dict = {}
+        self._seed_dated_notes(kind, db_session, store)
+
+        notes = self._repository(kind, db_session, store).get_by_date(
+            date(2099, 1, 2), include_tags=['client-report', 'carry-forward'],
+        )
+
+        assert [n.content for n in notes] == ['ZqvEarly', 'ZqvLate']
+
+    def test_get_by_date_with_exclude_tags_drops_notes_holding_any(
+        self, kind: str, db_session: Session
+    ) -> None:
+        store: dict = {}
+        self._seed_dated_notes(kind, db_session, store)
+
+        notes = self._repository(kind, db_session, store).get_by_date(
+            date(2099, 1, 2), exclude_tags=['info-only', 'internal-only'],
+        )
+
+        assert [n.content for n in notes] == ['ZqvEarly']
+
+    def test_get_by_date_of_a_date_without_notes_is_empty(
+        self, kind: str, db_session: Session
+    ) -> None:
+        store: dict = {}
+        self._seed_dated_notes(kind, db_session, store)
+
+        assert self._repository(kind, db_session, store).get_by_date(date(2099, 1, 4)) == []
 
     def test_get_by_id_returns_the_note_with_its_meeting(
         self, kind: str, db_session: Session
@@ -745,6 +814,103 @@ class TestNotesContract:
             )
 
         assert str(e.value) == "Project 99999999 does not exist"
+
+
+@pytest.mark.parametrize('kind', ['real', 'fake'])
+class TestGDriveContract:
+    """Each FakeGDriveRepository method answers as GDriveRepository does."""
+
+    @staticmethod
+    def _repository(kind: str, db_session: Session, store: dict) -> GDriveRepository:
+        if kind == 'real':
+            return GDriveRepository(db_session)
+        return FakeGDriveRepository(store)
+
+    @staticmethod
+    def _record(repo: GDriveRepository, **overrides: object) -> GDriveUpload:
+        fields = {
+            'local_path': '/zqv/staging/notes/Daily_Notes_20990102.md',
+            'drive_file_id': 'zqv-file-1',
+            'drive_folder_id': 'zqv-folder-1',
+            'filename': 'Daily_Notes_20990102.md',
+            'upload_type': 'notes',
+            'upload_date': date(2099, 1, 2),
+        }
+        fields.update(overrides)
+        return repo.record_upload(**fields)
+
+    def test_record_upload_writes_and_returns_the_row(
+        self, kind: str, db_session: Session
+    ) -> None:
+        repo = self._repository(kind, db_session, {})
+
+        upload = self._record(repo)
+
+        assert upload.id is not None
+        assert (
+            upload.local_path, upload.drive_file_id, upload.drive_folder_id,
+            upload.filename, upload.upload_type, upload.upload_date,
+        ) == (
+            '/zqv/staging/notes/Daily_Notes_20990102.md', 'zqv-file-1', 'zqv-folder-1',
+            'Daily_Notes_20990102.md', 'notes', date(2099, 1, 2),
+        )
+        assert upload.created_at is not None
+
+    def test_already_uploaded_matches_a_recorded_filename_date_and_type(
+        self, kind: str, db_session: Session
+    ) -> None:
+        repo = self._repository(kind, db_session, {})
+        self._record(repo)
+
+        assert repo.already_uploaded('Daily_Notes_20990102.md', date(2099, 1, 2), 'notes') is True
+
+    @pytest.mark.parametrize(
+        ('filename', 'upload_date', 'upload_type'),
+        [
+            ('Daily_Notes_20990103.md', date(2099, 1, 2), 'notes'),
+            ('Daily_Notes_20990102.md', date(2099, 1, 3), 'notes'),
+            ('Daily_Notes_20990102.md', date(2099, 1, 2), 'report'),
+        ],
+        ids=['other_filename', 'other_date', 'other_type'],
+    )
+    def test_already_uploaded_is_false_when_any_of_the_three_differs(
+        self, kind: str, db_session: Session, filename: str, upload_date: date,
+        upload_type: str,
+    ) -> None:
+        repo = self._repository(kind, db_session, {})
+        self._record(repo)
+
+        assert repo.already_uploaded(filename, upload_date, upload_type) is False
+
+    def test_get_recent_uploads_returns_the_newest_first_up_to_the_limit(
+        self, kind: str, db_session: Session
+    ) -> None:
+        store: dict = {}
+        stamps = {
+            'ZqvMiddle.md': datetime(2099, 1, 2, 12, 0),
+            'ZqvNewest.md': datetime(2099, 1, 2, 18, 0),
+            'ZqvOldest.md': datetime(2099, 1, 2, 6, 0),
+        }
+        rows = [
+            {
+                'local_path': f'/zqv/{name}', 'drive_file_id': f'zqv-file-{i}',
+                'drive_folder_id': 'zqv-folder-1', 'filename': name, 'upload_type': 'notes',
+                'upload_date': date(2099, 1, 2), 'created_at': stamp,
+            }
+            for i, (name, stamp) in enumerate(stamps.items(), start=1)
+        ]
+        if kind == 'real':
+            db_session.add_all(GDriveUpload(**row) for row in rows)
+            db_session.flush()
+            db_session.expunge_all()
+        else:
+            store['gdrive_uploads'] = {
+                i: {'id': i, **row} for i, row in enumerate(rows, start=1)
+            }
+
+        recent = self._repository(kind, db_session, store).get_recent_uploads(limit=2)
+
+        assert [u.filename for u in recent] == ['ZqvNewest.md', 'ZqvMiddle.md']
 
 
 @pytest.mark.parametrize('kind', ['real', 'fake'])
