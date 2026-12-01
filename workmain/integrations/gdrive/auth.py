@@ -34,10 +34,12 @@ TOKEN_PATH       = Path.home() / ".workmain" / "integrations" / "gdrive" / "toke
 SCOPES           = ["https://www.googleapis.com/auth/drive.file"]
 LOGIN_TIMEOUT_SECONDS = 300
 
+# {url} is the only placeholder: google-auth-oauthlib prints
+# authorization_prompt_message.format(url=auth_url), so the minutes are filled in here.
 _LOGIN_PROMPT = (
     "Open this URL in a browser on this computer and sign in to Google:\n\n"
     "{url}\n\n"
-    "Waiting for Google's redirect to localhost..."
+    f"Waiting up to {LOGIN_TIMEOUT_SECONDS // 60} minutes for Google's redirect to localhost..."
 )
 
 
@@ -204,21 +206,3 @@ def get_service():
     creds = get_credentials()
     return build("drive", "v3", credentials=creds)
 
-
-def is_authenticated() -> bool:
-    """
-    Return True if a valid (non-expired) token exists without attempting refresh.
-
-    Used by `gdocs status` for a quick auth state check — does not trigger
-    any OAuth flow.
-
-    Returns:
-        True if TOKEN_PATH exists and the token is currently valid.
-    """
-    if not TOKEN_PATH.exists():
-        return False
-    try:
-        creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), SCOPES)
-        return creds is not None and creds.valid
-    except Exception:
-        return False
