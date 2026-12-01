@@ -1,6 +1,6 @@
 # gdocs Commands on the Service Layer and the Output Module — Implementation Results
 
-**Status:** Active
+**Status:** Shipped
 
 **Author:** Anvil
 
@@ -8,7 +8,7 @@
 
 **Spec:** `../specs/GDOCS_COMMANDS_SPEC.md`
 
-**Released as:** set by `/closeout`
+**Released as:** v1.65.0 (tag `v1.65.0`)
 
 ---
 
@@ -104,7 +104,10 @@ Complete. All six steps shipped as the spec states them, one commit each.
   - `tests/test_eod_workflow.py`: 101 collected
 - **Defect shown before the fix** (step 1, #61): the six new `TestGDriveAuth` test nodes, run against `auth.py` at the commit before step 1, gave 6 failed. Against step 1's `auth.py`: 6 passed.
 - **No network:** `tests/test_gdrive.py`, `tests/test_gdrive_service.py` and `tests/test_eod_workflow.py::TestGDocsCallSite` pass, 104 tests, under a throwaway pytest plugin that refuses every non-loopback connection and DNS lookup (§4 row 3).
-- **Live verification:** none run by Anvil. Close-out completes it. The CLI runs the checked-out branch (`docs/standards/2-git.md` §2.6), so `workmain gdocs status` and `workmain gdocs upload all --dry-run` can be checked on this branch before `/closeout`.
+- **Pull request checks:** PR #323 into `dev`, at the branch tip `71a1fcb`: Application suite, Commit messages, Session rules and Style check on changed lines, all pass.
+- **Live verification** (close-out, 20261201, on the branch, against the live database and the operator's own Drive token; values not recorded, `CLAUDE.md` § Client Reference):
+  - `workmain gdocs status`: exit 0, nothing on stderr. `Authenticated: True` with no reason and no next step, then the root folder, the cached folders and the five recent uploads. Before #207 an expired but refreshable token showed `Not authenticated` (design study F7).
+  - `workmain gdocs upload all --dry-run`: exit 0, nothing on stderr. Each of the three attempts rendered with outcome `dry run`, then the summary, every report led by `[DRY RUN]`. No Drive call or record is made on a dry run (DR6).
 
 ### Commands and the service functions they call
 

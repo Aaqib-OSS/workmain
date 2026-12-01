@@ -1,6 +1,6 @@
 # gdocs Commands on the Service Layer and the Output Module — Spec
 
-**Status:** Approved
+**Status:** Shipped
 
 **Author:** Spanner
 
