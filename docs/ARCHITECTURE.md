@@ -63,6 +63,7 @@ The three entry points (CLI, daemon, Slack Socket Mode) are the three surfaces, 
 - `workmain/services/calendar_service.py` — calendar views, calendar status, and ICS import preview and run.
 - `workmain/services/clockify_service.py` — Clockify status, reports, push and pull.
 - `workmain/services/email_service.py` — email drafts built from saved reports.
+- `workmain/services/gdrive_service.py` — what is uploaded to Google Drive for a day, its duplicate check, the uploads and their records.
 - `workmain/services/ai_cost_service.py` — recording and summarising AI costs.
 - `workmain/services/schedule_service.py` — whether a day is a working day, and whether a time is within working hours.
 - `workmain/services/results.py` — the result types services share.

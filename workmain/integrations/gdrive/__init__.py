@@ -9,7 +9,6 @@ from workmain.integrations.gdrive.auth import (
     GDriveAuthError,
     get_credentials,
     get_service,
-    is_authenticated,
 )
 from workmain.integrations.gdrive.cache import get_folder_id, set_folder_id
 from workmain.integrations.gdrive.client import GDriveClient, GDriveClientError
@@ -17,7 +16,6 @@ from workmain.integrations.gdrive.client import GDriveClient, GDriveClientError
 __all__ = [
     "get_service",
     "get_credentials",
-    "is_authenticated",
     "GDriveAuthError",
     "GDriveClient",
     "GDriveClientError",

@@ -6,7 +6,9 @@ auth state, cached folders and recent uploads; gdocs upload notes for
 converting DB notes to markdown and uploading via staging/notes/; gdocs
 upload report for uploading staging/reports/daily_internal_YYYY-MM-DD.md;
 gdocs upload clockify for uploading staging/clockify/Clockify_YYYYMMDD.pdf;
-and gdocs upload all for running all three in sequence.
+and gdocs upload all for running all three in sequence. Each command calls
+workmain/services/gdrive_service.py, which decides everything it reports, and
+hands the result to the renderer.
 
 Drive structure:
     {GDRIVE_TIMECARDS_ROOT}/YYYYMM/Raw_Notes/
@@ -14,169 +16,124 @@ Drive structure:
     {GDRIVE_TIMECARDS_ROOT}/YYYYMM/Clockify/
 """
 
-import os
-import sys
-from datetime import date, datetime
-from pathlib import Path
-from typing import Optional
+from collections.abc import Callable
+from datetime import date
 
 import click
-from rich.console import Console
-from rich.markup import escape
-from rich.panel import Panel
-from rich.rule import Rule
 
-from workmain.database.connection import get_db
-from workmain.database.repositories.gdrive_repository import GDriveRepository
-from workmain.database.repositories.notes_repo import NotesRepository
-from workmain.integrations.gdrive import cache as folder_cache
-from workmain.integrations.gdrive.auth import (
-    LOGIN_TIMEOUT_SECONDS,
-    GDriveAuthError,
-    get_credentials,
-    get_service,
-    is_authenticated,
-    login,
+from workmain.cli.output import (
+    CollectionView,
+    Column,
+    Field,
+    Renderer,
+    ReportView,
+    Section,
+    WorkmAInGroup,
+    pass_renderer,
 )
-from workmain.integrations.gdrive.client import GDriveClient, GDriveClientError
+from workmain.cli.params import DateParamType
+from workmain.services import gdrive_service
+from workmain.services.exceptions import IntegrationError, ServiceValidationError
+from workmain.services.gdrive_service import DriveUploadAttempt
+from workmain.services.unit_of_work import UnitOfWork
 
-console = Console()
-err_console = Console(stderr=True, soft_wrap=True)
+UPLOAD = ReportView(
+    "Drive upload",
+    "upload",
+    (
+        Field("artifact", "Artifact"),
+        Field("filename", "File"),
+        Field("destination", "Destination"),
+        Field("outcome", "Outcome"),
+        Field("staging_path", "Staged at"),
+        Field("note_count", "Notes"),
+        Field("file_found", "File found"),
+        Field("drive_file_id", "Drive file id"),
+        Field("hint", "Hint"),
+    ),
+    (),
+    warnings_field="warnings",
+    totals_when_empty=True,
+)
 
-# Project root: workmain/cli/commands/gdocs.py → 4 parents up
-_PROJECT_ROOT  = Path(__file__).parent.parent.parent.parent
-_STAGING_NOTES = _PROJECT_ROOT / "staging" / "notes"
-_STAGING_REPORTS = _PROJECT_ROOT / "staging" / "reports"
-_STAGING_CLOCKIFY = _PROJECT_ROOT / "staging" / "clockify"
+UPLOAD_ALL = ReportView(
+    "Drive uploads",
+    "totals",
+    (
+        Field("uploaded", "Uploaded"),
+        Field("already_uploaded", "Already uploaded"),
+        Field("dry_run", "Dry run"),
+        Field("failed", "Failed"),
+        Field("not_reached", "Not reached"),
+    ),
+    (
+        Section(
+            "uploads",
+            CollectionView(
+                "uploads",
+                (
+                    Column("artifact", "Artifact", "key"),
+                    Column("outcome", "Outcome", "key"),
+                    Column("filename", "File", "key"),
+                    Column("destination", "Destination", "text"),
+                ),
+            ),
+        ),
+    ),
+    totals_when_empty=True,
+)
 
+_FOLDER_COLUMNS = (
+    Column("period", "Period", "key"),
+    Column("name", "Folder", "key"),
+    Column("folder_id", "Folder id", "key"),
+)
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+AUTH = ReportView(
+    "Google Drive authentication",
+    "auth",
+    (
+        Field("outcome", "Outcome"),
+        Field("period", "Period"),
+    ),
+    (Section("folders", CollectionView("folders", _FOLDER_COLUMNS)),),
+    totals_when_empty=True,
+)
 
-
-def _record_upload(local_path: Path, drive_file_id: str, folder_id: str,
-                   filename: str, upload_type: str, upload_date: date) -> None:
-    """Record a completed Drive upload in its own scope (docs/standards/4-database.md §4.3).
-
-    A failure is reported on stderr and the command carries on with its
-    exit status unchanged: the file is in Drive, and rerunning the upload
-    would put it there again.
-    """
-    try:
-        with get_db().record_scope() as session:
-            GDriveRepository(session).record_upload(
-                local_path=str(local_path),
-                drive_file_id=drive_file_id,
-                drive_folder_id=folder_id,
-                filename=filename,
-                upload_type=upload_type,
-                upload_date=upload_date,
-            )
-    except Exception as exc:
-        err_console.print(
-            f"[red]✗ Uploaded {filename} to Drive (file id {drive_file_id}), "
-            f"but recording the upload failed:[/red] {escape(str(exc))}. A later upload of "
-            "this file will not be recognised as a duplicate."
-        )
-
-
-def _parse_date_arg(date_str: Optional[str]) -> date:
-    """Parse YYYYMMDD string to date, defaulting to today."""
-    if date_str is None:
-        return date.today()
-    try:
-        return datetime.strptime(date_str, "%Y%m%d").date()
-    except ValueError:
-        raise click.BadParameter(
-            f"Invalid date '{date_str}'. Expected format: YYYYMMDD (e.g. 20260309)."
-        )
-
-
-def _require_env_root() -> str:
-    """Return GDRIVE_TIMECARDS_ROOT or abort with a clear message."""
-    root = os.environ.get("GDRIVE_TIMECARDS_ROOT", "").strip()
-    if not root:
-        console.print(
-            "\n[red]✗ GDRIVE_TIMECARDS_ROOT is not set.[/red] "
-            "Add it to your .env file.\n"
-        )
-        sys.exit(1)
-    return root
-
-
-def _require_auth() -> None:
-    """
-    Abort with a clear message if not authenticated.
-
-    Calls get_credentials(), which silently refreshes an expired token if a
-    refresh token is present. It raises GDriveAuthError when a login is
-    needed, and never starts one: only `workmain gdocs auth` logs in.
-    """
-    try:
-        get_credentials()
-    except GDriveAuthError:
-        console.print(
-            "\n[red]✗ Not authenticated.[/red] "
-            "Run: [bold]workmain gdocs auth[/bold]\n"
-        )
-        sys.exit(1)
-
-
-def _get_client() -> GDriveClient:
-    """Build an authenticated GDriveClient, handling auth errors."""
-    try:
-        svc = get_service()
-        return GDriveClient(svc)
-    except GDriveAuthError as exc:
-        console.print(f"\n[red]✗ Auth error:[/red] {exc}\n")
-        sys.exit(1)
-
-
-def _format_notes_markdown(notes: list, target_date: date) -> str:
-    """
-    Format a list of Note objects as the canonical §3.8 markdown.
-
-    Format:
-        # Daily Notes — YYYY-MM-DD
-
-        ## [tag] HH:MM
-        Note content here.
-
-        ---
-        *Generated by WorkmAIn on YYYY-MM-DD HH:MM*
-
-    Rules:
-    - Notes ordered by created_at ascending (already sorted by repo)
-    - Tags shown as full display names in brackets
-    - Multiple tags: [tag1] [tag2] HH:MM
-    - Time in 24-hour format (HH:MM)
-    - Empty body: included with empty line
-    """
-    date_str = target_date.strftime("%Y-%m-%d")
-    lines = [f"# Daily Notes — {date_str}", ""]
-
-    for note in notes:
-        tags = note.tags or []
-        tag_str = " ".join(f"[{t}]" for t in tags) if tags else "[internal-only]"
-        time_str = note.created_at.strftime("%H:%M") if note.created_at else "00:00"
-        lines.append(f"## {tag_str} {time_str}")
-        lines.append(note.content if note.content else "")
-        lines.append("")
-
-    now = datetime.now().strftime("%Y-%m-%d %H:%M")
-    lines.append("---")
-    lines.append(f"*Generated by WorkmAIn on {now}*")
-
-    return "\n".join(lines)
+STATUS = ReportView(
+    "Google Drive status",
+    "state",
+    (
+        Field("authenticated", "Authenticated"),
+        Field("reason", "Reason"),
+        Field("token_path", "Token path"),
+        Field("root_name", "Root folder"),
+        Field("next_step", "Next step"),
+    ),
+    (
+        Section("folders", CollectionView("cached folders", _FOLDER_COLUMNS)),
+        Section(
+            "recent",
+            CollectionView(
+                "recent uploads",
+                (
+                    Column("upload_date", "Date", "key"),
+                    Column("upload_type", "Type", "key"),
+                    Column("filename", "File", "key"),
+                ),
+            ),
+        ),
+    ),
+    totals_when_empty=True,
+)
 
 
 # ---------------------------------------------------------------------------
 # Command group
 # ---------------------------------------------------------------------------
 
-@click.group()
-def gdocs():
+@click.group(cls=WorkmAInGroup)
+def gdocs() -> None:
     """
     Google Drive integration commands.
 
@@ -189,7 +146,6 @@ def gdocs():
       {GDRIVE_TIMECARDS_ROOT}/YYYYMM/Reports/
       {GDRIVE_TIMECARDS_ROOT}/YYYYMM/Clockify/
     """
-    pass
 
 
 # ---------------------------------------------------------------------------
@@ -199,14 +155,15 @@ def gdocs():
 @gdocs.command("auth")
 @click.option("--reauth", is_flag=True, default=False,
               help="Force re-authentication even if a valid token exists.")
-def gdocs_auth(reauth: bool):
+@pass_renderer
+def gdocs_auth(renderer: Renderer, reauth: bool) -> None:
     """
     Authenticate with Google Drive.
 
     Prints a URL to open in a browser on this computer and sign in to Google.
     WorkmAIn opens no browser itself. It waits up to five minutes for Google's
     redirect to localhost, then saves the new token.
-    Reuses an existing token if valid unless --reauth is passed.
+    Reuses the saved token, refreshing it if needed, unless --reauth is passed.
     After auth, verifies the current month's folder structure in Drive.
 
     \b
@@ -214,42 +171,7 @@ def gdocs_auth(reauth: bool):
       workmain gdocs auth
       workmain gdocs auth --reauth
     """
-    _require_env_root()
-
-    if not reauth and is_authenticated():
-        console.print(
-            "\n[green]✓ Already authenticated.[/green] "
-            "Use [bold]--reauth[/bold] to refresh.\n"
-        )
-        return
-
-    console.print("\n[cyan]Starting Google Drive authentication...[/cyan]")
-    console.print(
-        "[dim]A URL will be printed. Open it in a browser on this computer and sign in;\n"
-        "WorkmAIn opens no browser itself. It waits up to "
-        f"{LOGIN_TIMEOUT_SECONDS // 60} minutes for Google's redirect to localhost.[/dim]\n"
-    )
-
-    try:
-        login()
-        svc = get_service()
-        client = GDriveClient(svc)
-    except GDriveAuthError as exc:
-        console.print(f"\n[red]✗ Authentication failed:[/red] {exc}\n")
-        sys.exit(1)
-
-    # Cache folder structure for current month
-    period = date.today().strftime("%Y%m")
-    try:
-        ids = client.ensure_period_structure(period)
-        console.print("\n[green]✓ Authentication complete. Drive folder structure verified.[/green]")
-        console.print(f"  [dim]Period: {period}[/dim]")
-        for key, fid in ids.items():
-            console.print(f"  [dim]{key:<12} → {fid}[/dim]")
-        console.print()
-    except GDriveClientError as exc:
-        console.print(f"\n[red]✗ Drive API error:[/red] {exc}\n")
-        sys.exit(1)
+    renderer.report(AUTH, gdrive_service.authenticate(reauth))
 
 
 # ---------------------------------------------------------------------------
@@ -257,7 +179,8 @@ def gdocs_auth(reauth: bool):
 # ---------------------------------------------------------------------------
 
 @gdocs.command("status")
-def gdocs_status():
+@pass_renderer
+def gdocs_status(renderer: Renderer) -> None:
     """
     Show Google Drive integration status.
 
@@ -267,73 +190,42 @@ def gdocs_status():
     Example:
       workmain gdocs status
     """
-    root_name = os.environ.get("GDRIVE_TIMECARDS_ROOT", "(not set)")
-    authed = is_authenticated()
-
-    console.print()
-    console.print(Panel.fit(
-        "Google Drive Integration",
-        border_style="cyan"
-    ))
-    console.print(Rule(style="dim"))
-
-    auth_icon = "[green]✓ Authenticated[/green]" if authed else "[red]✗ Not authenticated[/red]"
-    console.print(f"Auth          {auth_icon}")
-
-    if not authed:
-        console.print("\nRun: [bold]workmain gdocs auth[/bold]\n")
-        return
-
-    from workmain.integrations.gdrive.auth import TOKEN_PATH
-    console.print(f"Token path    [dim]{TOKEN_PATH}[/dim]")
-    console.print(f"Root folder   [dim]{root_name} (GDRIVE_TIMECARDS_ROOT)[/dim]")
-
-    # Cached folders
-    cache = folder_cache.load_cache()
-    if cache:
-        console.print()
-        console.print("[bold]Cached Folders[/bold]")
-        for period, entries in sorted(cache.items()):
-            for sub, fid in entries.items():
-                label = "root" if sub == "root" else sub
-                console.print(f"  {period}  {label:<12} → {fid}")
-
-    # Recent uploads
-    db = get_db()
-    with db.session_scope() as session:
-        repo = GDriveRepository(session)
-        recent = repo.get_recent_uploads(limit=5)
-        console.print()
-        console.print("[bold]Recent Uploads (last 5)[/bold]")
-        if recent:
-            for rec in recent:
-                console.print(
-                    f"  {rec.upload_date}  {rec.upload_type:<10} {rec.filename}"
-                )
-        else:
-            console.print("  [dim](none yet)[/dim]")
-
-    console.print()
+    auth = gdrive_service.load_auth()
+    renderer.report(STATUS, gdrive_service.get_status(UnitOfWork(), auth))
 
 
 # ---------------------------------------------------------------------------
 # gdocs upload <ARTIFACT>
 # ---------------------------------------------------------------------------
 
-@gdocs.group("upload")
-def gdocs_upload():
+@gdocs.group("upload", cls=WorkmAInGroup)
+def gdocs_upload() -> None:
     """Upload work artifacts to Google Drive."""
-    pass
+
+
+def _upload_options(command: Callable[..., None]) -> Callable[..., None]:
+    """Add the --date, --dry-run and --force options every upload command takes."""
+    command = click.option("--force", is_flag=True, default=False,
+                           help="Re-upload even if already uploaded for this date.")(command)
+    command = click.option("--dry-run", is_flag=True, default=False,
+                           help="Show what would be uploaded — no Drive writes.")(command)
+    command = click.option("--date", "on_date", type=DateParamType(), default="today",
+                           help="Target date YYYYMMDD. Default: today.")(command)
+    return command
+
+
+def _upload_one(renderer: Renderer, artifact: str, on_date: date, dry_run: bool,
+                force: bool) -> None:
+    """Open the archive, upload one artifact, and render the result."""
+    archive = gdrive_service.open_archive()
+    result = gdrive_service.upload(UnitOfWork(), archive, artifact, on_date, force, dry_run)
+    renderer.report(UPLOAD, result, dry_run=dry_run)
 
 
 @gdocs_upload.command("notes")
-@click.option("--date", "date_str", type=str, default=None,
-              help="Target date YYYYMMDD. Default: today.")
-@click.option("--dry-run", is_flag=True, default=False,
-              help="Show what would be uploaded — no Drive writes.")
-@click.option("--force", is_flag=True, default=False,
-              help="Re-upload even if already uploaded for this date.")
-def gdocs_upload_notes(date_str: Optional[str], dry_run: bool, force: bool):
+@_upload_options
+@pass_renderer
+def gdocs_upload_notes(renderer: Renderer, on_date: date, dry_run: bool, force: bool) -> None:
     """
     Export today's notes to markdown and upload to Drive.
 
@@ -348,83 +240,13 @@ def gdocs_upload_notes(date_str: Optional[str], dry_run: bool, force: bool):
       workmain gdocs upload notes --dry-run
       workmain gdocs upload notes --force
     """
-    _require_env_root()
-    _require_auth()
-
-    target_date = _parse_date_arg(date_str)
-    period      = target_date.strftime("%Y%m")
-    filename    = f"Daily_Notes_{target_date.strftime('%Y%m%d')}.md"
-    local_path  = _STAGING_NOTES / filename
-
-    db = get_db()
-    try:
-        with db.session_scope() as session:
-            gdrive_repo = GDriveRepository(session)
-
-            # Duplicate protection
-            if not force and gdrive_repo.already_uploaded(filename, target_date, "notes"):
-                console.print(
-                    f"\n[yellow]⚠ Notes for {target_date} already uploaded.[/yellow] "
-                    "Use [bold]--force[/bold] to overwrite.\n"
-                )
-                return
-
-            # Fetch notes from DB
-            notes_repo = NotesRepository(session)
-            notes = notes_repo.get_by_date(target_date)
-
-            root_name = os.environ.get("GDRIVE_TIMECARDS_ROOT", "Timecards")
-
-            if dry_run:
-                console.print(f"\n[dim][DRY RUN] Notes for {target_date}: {len(notes)} note(s)[/dim]")
-                console.print(f"[dim][DRY RUN] Would write: {local_path}[/dim]")
-                console.print(
-                    f"[dim][DRY RUN] Would upload: {filename} "
-                    f"→ {root_name}/{period}/Raw_Notes/[/dim]\n"
-                )
-                return
-
-            # Format markdown
-            content = _format_notes_markdown(notes, target_date)
-
-            # Write to staging
-            _STAGING_NOTES.mkdir(parents=True, exist_ok=True)
-            local_path.write_text(content, encoding="utf-8")
-
-            # Upload
-            client = _get_client()
-            folder_ids = client.ensure_period_structure(period)
-            drive_file_id = client.upload_file(
-                local_path=local_path,
-                folder_id=folder_ids["Raw_Notes"],
-                filename=filename,
-                mime_type="text/markdown",
-            )
-
-            # Record in DB
-            _record_upload(
-                local_path, drive_file_id, folder_ids["Raw_Notes"],
-                filename, "notes", target_date,
-            )
-
-            console.print(
-                f"\n[green]✓ Uploaded:[/green] {filename} "
-                f"→ {root_name}/{period}/Raw_Notes/\n"
-            )
-
-    except GDriveClientError as exc:
-        console.print(f"\n[red]✗ Drive API error:[/red] {exc}. Check your connection and retry.\n")
-        sys.exit(1)
+    _upload_one(renderer, "notes", on_date, dry_run, force)
 
 
 @gdocs_upload.command("report")
-@click.option("--date", "date_str", type=str, default=None,
-              help="Target date YYYYMMDD. Default: today.")
-@click.option("--dry-run", is_flag=True, default=False,
-              help="Show what would be uploaded — no Drive writes.")
-@click.option("--force", is_flag=True, default=False,
-              help="Re-upload even if already uploaded for this date.")
-def gdocs_upload_report(date_str: Optional[str], dry_run: bool, force: bool):
+@_upload_options
+@pass_renderer
+def gdocs_upload_report(renderer: Renderer, on_date: date, dry_run: bool, force: bool) -> None:
     """
     Upload the daily internal report from staging to Drive.
 
@@ -438,79 +260,13 @@ def gdocs_upload_report(date_str: Optional[str], dry_run: bool, force: bool):
       workmain gdocs upload report --dry-run
       workmain gdocs upload report --force
     """
-    _require_env_root()
-    _require_auth()
-
-    target_date   = _parse_date_arg(date_str)
-    period        = target_date.strftime("%Y%m")
-    # Report files use YYYY-MM-DD hyphenated format (matches report_generator.py output)
-    report_name   = f"daily_internal_{target_date.strftime('%Y-%m-%d')}.md"
-    local_path    = _STAGING_REPORTS / report_name
-    # Drive destination filename keeps the same name
-    filename      = report_name
-    root_name     = os.environ.get("GDRIVE_TIMECARDS_ROOT", "Timecards")
-
-    if dry_run:
-        exists_note = "found" if local_path.exists() else "NOT FOUND — run: workmain reports save daily_internal"
-        console.print(f"\n[dim][DRY RUN] Report: {report_name} ({exists_note})[/dim]")
-        console.print(
-            f"[dim][DRY RUN] Would upload: {filename} "
-            f"→ {root_name}/{period}/Reports/[/dim]\n"
-        )
-        return
-
-    if not local_path.exists():
-        console.print(
-            f"\n[red]✗ No report found for {target_date}.[/red]\n"
-            f"  Run: [bold]workmain reports save daily_internal[/bold]\n"
-        )
-        sys.exit(1)
-
-    db = get_db()
-    try:
-        with db.session_scope() as session:
-            gdrive_repo = GDriveRepository(session)
-
-            if not force and gdrive_repo.already_uploaded(filename, target_date, "report"):
-                console.print(
-                    f"\n[yellow]⚠ Report for {target_date} already uploaded.[/yellow] "
-                    "Use [bold]--force[/bold] to overwrite.\n"
-                )
-                return
-
-            client = _get_client()
-            folder_ids = client.ensure_period_structure(period)
-            drive_file_id = client.upload_file(
-                local_path=local_path,
-                folder_id=folder_ids["Reports"],
-                filename=filename,
-                mime_type="text/markdown",
-            )
-
-            # Record in DB
-            _record_upload(
-                local_path, drive_file_id, folder_ids["Reports"],
-                filename, "report", target_date,
-            )
-
-            console.print(
-                f"\n[green]✓ Uploaded:[/green] {filename} "
-                f"→ {root_name}/{period}/Reports/\n"
-            )
-
-    except GDriveClientError as exc:
-        console.print(f"\n[red]✗ Drive API error:[/red] {exc}. Check your connection and retry.\n")
-        sys.exit(1)
+    _upload_one(renderer, "report", on_date, dry_run, force)
 
 
 @gdocs_upload.command("clockify")
-@click.option("--date", "date_str", type=str, default=None,
-              help="Target date YYYYMMDD. Default: today.")
-@click.option("--dry-run", is_flag=True, default=False,
-              help="Show what would be uploaded — no Drive writes.")
-@click.option("--force", is_flag=True, default=False,
-              help="Re-upload even if already uploaded for this date.")
-def gdocs_upload_clockify(date_str: Optional[str], dry_run: bool, force: bool):
+@_upload_options
+@pass_renderer
+def gdocs_upload_clockify(renderer: Renderer, on_date: date, dry_run: bool, force: bool) -> None:
     """
     Upload the Clockify PDF from staging to Drive.
 
@@ -524,82 +280,19 @@ def gdocs_upload_clockify(date_str: Optional[str], dry_run: bool, force: bool):
       workmain gdocs upload clockify --dry-run
       workmain gdocs upload clockify --force
     """
-    _require_env_root()
-    _require_auth()
-
-    target_date = _parse_date_arg(date_str)
-    period      = target_date.strftime("%Y%m")
-    filename    = f"Clockify_{target_date.strftime('%Y%m%d')}.pdf"
-    local_path  = _STAGING_CLOCKIFY / filename
-    root_name   = os.environ.get("GDRIVE_TIMECARDS_ROOT", "Timecards")
-
-    if dry_run:
-        exists_note = "found" if local_path.exists() else "NOT FOUND — run: workmain clockify report save daily"
-        console.print(f"\n[dim][DRY RUN] Clockify PDF: {filename} ({exists_note})[/dim]")
-        console.print(
-            f"[dim][DRY RUN] Would upload: {filename} "
-            f"→ {root_name}/{period}/Clockify/[/dim]\n"
-        )
-        return
-
-    if not local_path.exists():
-        console.print(
-            f"\n[red]✗ No Clockify PDF found for {target_date}.[/red]\n"
-            f"  Run: [bold]workmain clockify report save daily[/bold]\n"
-        )
-        sys.exit(1)
-
-    db = get_db()
-    try:
-        with db.session_scope() as session:
-            gdrive_repo = GDriveRepository(session)
-
-            if not force and gdrive_repo.already_uploaded(filename, target_date, "clockify"):
-                console.print(
-                    f"\n[yellow]⚠ Clockify PDF for {target_date} already uploaded.[/yellow] "
-                    "Use [bold]--force[/bold] to overwrite.\n"
-                )
-                return
-
-            client = _get_client()
-            folder_ids = client.ensure_period_structure(period)
-            drive_file_id = client.upload_file(
-                local_path=local_path,
-                folder_id=folder_ids["Clockify"],
-                filename=filename,
-                mime_type="application/pdf",
-            )
-
-            # Record in DB
-            _record_upload(
-                local_path, drive_file_id, folder_ids["Clockify"],
-                filename, "clockify", target_date,
-            )
-
-            console.print(
-                f"\n[green]✓ Uploaded:[/green] {filename} "
-                f"→ {root_name}/{period}/Clockify/\n"
-            )
-
-    except GDriveClientError as exc:
-        console.print(f"\n[red]✗ Drive API error:[/red] {exc}. Check your connection and retry.\n")
-        sys.exit(1)
+    _upload_one(renderer, "clockify", on_date, dry_run, force)
 
 
 @gdocs_upload.command("all")
-@click.option("--date", "date_str", type=str, default=None,
-              help="Target date YYYYMMDD. Default: today.")
-@click.option("--dry-run", is_flag=True, default=False,
-              help="Show what would be uploaded — no Drive writes.")
-@click.option("--force", is_flag=True, default=False,
-              help="Re-upload even if already uploaded for this date.")
-@click.pass_context
-def gdocs_upload_all(ctx, date_str: Optional[str], dry_run: bool, force: bool):
+@_upload_options
+@pass_renderer
+def gdocs_upload_all(renderer: Renderer, on_date: date, dry_run: bool, force: bool) -> None:
     """
     Upload notes, report, and Clockify PDF to Drive in sequence.
 
     Runs upload notes, report, and clockify in order.
-    On failure of any step, prompts whether to continue with remaining uploads.
+    After a failed upload, asks whether to continue with the remaining uploads.
+    Exits non-zero when any upload failed.
 
     \b
     Examples:
@@ -607,107 +300,26 @@ def gdocs_upload_all(ctx, date_str: Optional[str], dry_run: bool, force: bool):
       workmain gdocs upload all --date 20260308
       workmain gdocs upload all --dry-run
     """
-    _require_env_root()
-    _require_auth()
-
-    target_date = _parse_date_arg(date_str)
-    root_name   = os.environ.get("GDRIVE_TIMECARDS_ROOT", "Timecards")
-    period      = target_date.strftime("%Y%m")
-
-    results: dict = {}  # step -> (success, filename or error)
-
-    def _run_step(step_name: str, filename: str, upload_fn) -> bool:
+    archive = gdrive_service.open_archive()
+    attempts: list[DriveUploadAttempt] = []
+    last = len(gdrive_service.ARTIFACTS) - 1
+    for index, artifact in enumerate(gdrive_service.ARTIFACTS):
         try:
-            upload_fn()
-            results[step_name] = (True, filename)
-            return True
-        except SystemExit:
-            results[step_name] = (False, "upload failed")
-            return False
-        except Exception as exc:
-            results[step_name] = (False, str(exc))
-            return False
+            result = gdrive_service.upload(
+                UnitOfWork(), archive, artifact, on_date, force, dry_run
+            )
+        except (ServiceValidationError, IntegrationError) as error:
+            attempts.append(DriveUploadAttempt(artifact=artifact, result=None, error=error))
+            renderer.warning(str(error), stderr=True)
+            if index < last and not click.confirm(
+                "Continue with remaining uploads?", default=True
+            ):
+                break
+            continue
+        attempts.append(DriveUploadAttempt(artifact=artifact, result=result, error=None))
+        renderer.report(UPLOAD, result, dry_run=dry_run)
 
-    # --- Notes ---
-    notes_filename = f"Daily_Notes_{target_date.strftime('%Y%m%d')}.md"
-
-    def _upload_notes():
-        ctx.invoke(
-            gdocs_upload_notes,
-            date_str=target_date.strftime("%Y%m%d"),
-            dry_run=dry_run,
-            force=force,
-        )
-
-    ok = _run_step("Notes", notes_filename, _upload_notes)
-    if not ok:
-        ans = click.prompt(
-            "Continue with remaining uploads? [Y/n]",
-            default="Y",
-            show_default=False,
-        ).strip().lower()
-        if ans not in ("", "y", "yes"):
-            _print_summary(results, target_date, root_name, period, dry_run)
-            return
-
-    # --- Report ---
-    report_filename = f"daily_internal_{target_date.strftime('%Y-%m-%d')}.md"
-
-    def _upload_report():
-        ctx.invoke(
-            gdocs_upload_report,
-            date_str=target_date.strftime("%Y%m%d"),
-            dry_run=dry_run,
-            force=force,
-        )
-
-    ok = _run_step("Report", report_filename, _upload_report)
-    if not ok:
-        ans = click.prompt(
-            "Continue with remaining uploads? [Y/n]",
-            default="Y",
-            show_default=False,
-        ).strip().lower()
-        if ans not in ("", "y", "yes"):
-            _print_summary(results, target_date, root_name, period, dry_run)
-            return
-
-    # --- Clockify ---
-    clockify_filename = f"Clockify_{target_date.strftime('%Y%m%d')}.pdf"
-
-    def _upload_clockify():
-        ctx.invoke(
-            gdocs_upload_clockify,
-            date_str=target_date.strftime("%Y%m%d"),
-            dry_run=dry_run,
-            force=force,
-        )
-
-    _run_step("Clockify", clockify_filename, _upload_clockify)
-
-    _print_summary(results, target_date, root_name, period, dry_run)
-
-
-def _print_summary(
-    results: dict, target_date: date, root_name: str, period: str, dry_run: bool
-) -> None:
-    """Print the upload summary table."""
-    prefix = "[DRY RUN] " if dry_run else ""
-    console.print(f"\n[bold]{prefix}Upload Summary — {target_date}[/bold]")
-    labels = {
-        "Notes":    (f"{root_name}/{period}/Raw_Notes/",  results.get("Notes")),
-        "Report":   (f"{root_name}/{period}/Reports/",    results.get("Report")),
-        "Clockify": (f"{root_name}/{period}/Clockify/",   results.get("Clockify")),
-    }
-    for label, (dest, result) in labels.items():
-        if result is None:
-            icon = "[yellow]–[/yellow]"
-            detail = "skipped"
-        elif result[0]:
-            icon = "[green]✓[/green]"
-            detail = f"→ {dest}{result[1]}"
-        else:
-            icon = "[red]✗[/red]"
-            detail = result[1]
-        console.print(f"  {icon} {label:<10} {detail}")
-    console.print()
+    summary = gdrive_service.summarise(on_date, archive.root_name, attempts)
+    renderer.report(UPLOAD_ALL, summary, dry_run=dry_run)
+    if summary.error is not None:
+        raise summary.error
