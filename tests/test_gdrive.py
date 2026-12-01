@@ -3,7 +3,8 @@ Tests for the Google Drive integration.
 
 Covers GDriveRepository (DB layer), cache.py (folder ID cache),
 _format_notes_markdown (§3.8 notes formatter), the gdocs upload all dry-run
-path (CLI), and auth.py's credential load and login (TestGDriveAuth).
+path (CLI), auth.py's credential load and login (TestGDriveAuth), and the
+gdocs auth command and the upload commands' auth check (TestGDocsAuthCommand).
 
 All Drive API calls are mocked — no real Drive operations in this suite.
 """
@@ -541,3 +542,82 @@ class TestGDriveAuth:
         assert ("fchmod", 0o600, 0) in events
         assert [e for e in events if e[0] == "chmod"] == []
         assert flow_cls.mock_calls == []
+
+
+# ---------------------------------------------------------------------------
+# gdocs auth, and the upload commands' auth check
+# ---------------------------------------------------------------------------
+
+class TestGDocsAuthCommand:
+
+    @pytest.mark.parametrize("subcommand", ["notes", "report", "clockify", "all"])
+    def test_upload_without_a_token_exits_1_at_the_auth_check_and_never_logs_in(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, subcommand: str
+    ) -> None:
+        monkeypatch.setenv("GDRIVE_TIMECARDS_ROOT", "InventedTimecards")
+        _patch_auth_paths(tmp_path, monkeypatch)
+
+        with patch("workmain.integrations.gdrive.auth.InstalledAppFlow",
+                   autospec=True) as flow_cls:
+            result = CliRunner().invoke(gdocs, ["upload", subcommand])
+
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit)
+        assert flow_cls.mock_calls == []
+
+    def test_auth_with_a_valid_token_returns_early_without_logging_in(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GDRIVE_TIMECARDS_ROOT", "InventedTimecards")
+
+        with patch("workmain.cli.commands.gdocs.is_authenticated", return_value=True), \
+             patch("workmain.cli.commands.gdocs.login") as login, \
+             patch("workmain.cli.commands.gdocs.get_service") as get_service, \
+             patch("workmain.cli.commands.gdocs.GDriveClient"):
+            result = CliRunner().invoke(gdocs, ["auth"])
+
+        assert result.exit_code == 0, result.output
+        login.assert_not_called()
+        get_service.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("args", "token_valid"),
+        [(["auth", "--reauth"], True), (["auth"], False)],
+        ids=["reauth_with_a_valid_token", "no_valid_token"],
+    )
+    def test_auth_logs_in_then_builds_the_service(
+        self, monkeypatch: pytest.MonkeyPatch, args: list[str], token_valid: bool
+    ) -> None:
+        monkeypatch.setenv("GDRIVE_TIMECARDS_ROOT", "InventedTimecards")
+        calls = MagicMock()
+
+        with patch("workmain.cli.commands.gdocs.is_authenticated", return_value=token_valid), \
+             patch("workmain.cli.commands.gdocs.login") as login, \
+             patch("workmain.cli.commands.gdocs.get_service") as get_service, \
+             patch("workmain.cli.commands.gdocs.GDriveClient") as client_cls:
+            client_cls.return_value.ensure_period_structure.return_value = {}
+            calls.attach_mock(login, "login")
+            calls.attach_mock(get_service, "get_service")
+            result = CliRunner().invoke(gdocs, args)
+
+        assert result.exit_code == 0, result.output
+        login.assert_called_once_with()
+        get_service.assert_called_once_with()
+        assert [c[0] for c in calls.mock_calls] == ["login", "get_service"]
+
+    def test_auth_reauth_with_a_failed_login_exits_1_without_building_the_service(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GDRIVE_TIMECARDS_ROOT", "InventedTimecards")
+
+        with patch("workmain.cli.commands.gdocs.is_authenticated", return_value=True), \
+             patch("workmain.cli.commands.gdocs.login",
+                   side_effect=gdrive_auth.GDriveAuthError("invented failure")), \
+             patch("workmain.cli.commands.gdocs.get_service") as get_service, \
+             patch("workmain.cli.commands.gdocs.GDriveClient") as client_cls:
+            result = CliRunner().invoke(gdocs, ["auth", "--reauth"])
+
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit)
+        get_service.assert_not_called()
+        client_cls.assert_not_called()
