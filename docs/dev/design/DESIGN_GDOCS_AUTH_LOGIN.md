@@ -86,5 +86,5 @@
 
 ## 6. Disposition
 
-- Promoted to:
+- Promoted to: `../specs/GDOCS_AUTH_LOGIN_SPEC.md`
 - Superseded by:
